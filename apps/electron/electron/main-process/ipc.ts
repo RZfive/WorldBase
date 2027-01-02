@@ -67,6 +67,7 @@ import type { AppUpdateChannel, AppUpdateConfig, AppUpdateWebsiteKind } from '..
 import type { ActivePageAutomationContext, BrowserAutomationNetworkEntry, BrowserPageKeyDispatchRequest, BrowserPageKeyDispatchResult, BrowserPageScreenshotRequest, BrowserPageScreenshotResult, PageAutomationResponseEnvelope } from '../../src/shared/page-automation-types.js'
 import type { WorkspaceTabControlResponseEnvelope } from '../../src/shared/workspace-control-types.js'
 import type { ActiveTerminalContext } from '../../src/shared/terminal-types.js'
+import type { ConversationMemoryMode, MemoryPreferencesUpdate } from '../../src/shared/agent-workspace-types.js'
 import type { AgentDefinition, AgentGroupDefinition, AgentMemoryScope, ChannelBinding, ChannelEvent, MemoryCompactionResult, MemoryCompactionSettings, MemoryCompactionStatus, MemoryEmbeddingSettings, MemoryEntry, MemorySearchScope, MemoryType } from '../../src/shared/agent-workspace-types.js'
 import { addLocalAgentToGroup, discoverLocalAgents, discoverLocalAgentSessions, getLocalCliModels, inviteRoomLocalWorker, preserveLocalAgentRuntime, removeRoomLocalWorker, setRoomLocalWorkspace, updateRoomLocalWorker } from '../../src/main/local-agents/service.js'
 import type { RoomLocalWorkerOptions } from '../../src/shared/local-agent-types.js'
@@ -2134,6 +2135,7 @@ export function setupIPC (): void {
     let pendingThinkingContent = ''
     let textFlushTimer: ReturnType<typeof setTimeout> | null = null
 
+    let terminalEventSent = false
     const sendEventToRenderer = (event: Record<string, unknown>) => {
       event = toRendererStreamEvent(event)
       if (rendererGone || sender.isDestroyed()) return
@@ -2235,8 +2237,10 @@ export function setupIPC (): void {
             phase: 'fallback-send',
             streamEventType: typeof event.type === 'string' ? event.type : 'unknown'
           })
+          return
         }
       }
+      if (event.type === 'done' || event.type === 'error' || event.type === 'stopped') terminalEventSent = true
     }
 
     const flushBufferedTextEvents = () => {
@@ -2317,7 +2321,6 @@ export function setupIPC (): void {
       )
       const rustHarness = await startSelectedRustHarness()
       const conversationTitle = getConversationTitleFromMessages(messages)
-      const executedToolNames: string[] = []
       // Only the original draft is user-authored. A replay or attachment-only
       // request has no independent text. Never learn preferences from files,
       // page selections or references that the renderer added to the prompt.
@@ -2389,7 +2392,7 @@ export function setupIPC (): void {
         })
         aiLogger?.finish('completed', { role: 'assistant', content: formatRoomReplies(replies) })
         sendEventToRenderer({ type: 'done' })
-        return { ok: true, roomReplies: replies }
+        return { ok: true, roomReplies: replies, terminalEventSent }
       }
 
       await runWithAiRequestWindow(senderWindow, async () => {
@@ -2523,6 +2526,8 @@ export function setupIPC (): void {
           // the TS engine ignores these fields.
           memoryScopes: runtimeContext.memoryScopes,
           memoryQuery: draftText,
+          completeMemoryTurn: local,
+          folderMemory: local && !!effectiveWorkspaceRoot && (runtimeContext.memoryScopeTypes?.includes('project') ?? true),
           memoryEmbedding: runtimeContext.memoryEmbedding
         }
         // The iterator already yields progress, files, web results and todos
@@ -2532,9 +2537,6 @@ export function setupIPC (): void {
         for await (const streamEvent of stream) {
           if (handoff && streamEvent.type === 'tool_start') conversationTasks.progress(sessionId, streamEvent.name)
           if (streamEvent.type === 'steered') userMessages.push(streamEvent.content)
-          if (streamEvent.type === 'tool_end' && streamEvent.error === undefined && streamEvent.name) {
-            executedToolNames.push(streamEvent.name)
-          }
 
           if (!sideChat && streamEvent.type === 'done') {
             teamSession?.finish(abortController.signal.aborted ? 'stopped' : 'completed', getMessageText(streamEvent.message.content))
@@ -2547,18 +2549,18 @@ export function setupIPC (): void {
             clearModelFailure(runtimeContext.providerConfig)
             aiLogger?.finish('completed', streamEvent.message)
 
-            // Session memory ingestion goes to the Rust harness — the single
-            // owner of the shared agent-memory store (design §12).
+            // Private roots commit inside Rust, which can distinguish an
+            // actual verification from a failed, partial or cancelled task.
+            // Other hosts retain their own explicit identity boundaries.
             // A delegated prompt is authored by another agent. It must not
             // become first-person user evidence or train reusable steps.
-            if (primary && !sideChat && !handoff && !abortController.signal.aborted && mainState.rustHarness) {
+            if (!local && primary && !sideChat && !handoff && !abortController.signal.aborted && mainState.rustHarness) {
               try {
                 await mainState.rustHarness.ingestMemory({
                   agent: runtimeContext.agent,
                   scopes: runtimeContext.memoryScopes,
                   userMessages,
                   finalAssistantText: getMessageText(streamEvent.message.content),
-                  toolNames: executedToolNames,
                   targetProjectId: runtimeContext.effectiveTargetProjectId,
                   sourceConversationId: conversationId,
                   sourceSessionId: sessionId
@@ -2584,7 +2586,7 @@ export function setupIPC (): void {
         // as a successful provider call, train memory or trip provider failover.
         aiLogger?.finish('failed')
         sendEventToRenderer({ type: 'done', teamPartial: true, message: { role: 'assistant', content: teamSession.partialReport } })
-        return { ok: true }
+        return { ok: true, terminalEventSent }
       }
       if (!groupId && !channelBindingId && !abortController.signal.aborted && errorMessage !== USER_ABORT_MESSAGE) {
         recordModelFailure(runtimeContext.providerConfig, errorMessage)
@@ -2605,7 +2607,7 @@ export function setupIPC (): void {
       detach()
       flushBufferedTextEvents()
     }
-    return { ok: true }
+    return { ok: true, terminalEventSent }
   })
 
   ipcMain.handle('ai:updateSessionAuthMode', async (event: IpcMainInvokeEvent, sessionId: string, authMode: AIExecutionAuthMode) => {
@@ -3320,6 +3322,41 @@ export function setupIPC (): void {
   // through harness RPC against the shared agent-memory store (design §12);
   // the embedding settings live in Electron's settings.json and are handed
   // to the harness per chat request.
+  ipcMain.handle('memory:library', async (event: IpcMainInvokeEvent, limit: number) => {
+    if (!primaryChatSender(event)) throw new Error('Main window required')
+    const client = await selectedRustProjectClient()
+    if (!client) throw new Error('Rust harness is required for memory access.')
+    const library = await client.getMemoryLibrary(Number.isSafeInteger(limit) ? Math.max(1, Math.min(50000, limit)) : 501)
+    const folders = new Set(library.entries.filter(e => e.scopeType === 'project' && /^folder-[a-p]{32}$/.test(e.scopeId)).map(e => e.scopeId))
+    if (folders.size) {
+      // The history worker may be busy or offline. Labels are optional.
+      library.folderNames = await Promise.race([
+        chatHistory.memoryFolderNames([...folders]).catch(() => ({})),
+        new Promise<Record<string, string>>(resolve => setTimeout(() => resolve({}), 300))
+      ])
+    }
+    return library
+  })
+  ipcMain.handle('memory:preferences', async (event: IpcMainInvokeEvent, patch?: MemoryPreferencesUpdate) => {
+    if (!primaryChatSender(event)) throw new Error('Main window required')
+    const client = await selectedRustProjectClient()
+    if (!client) throw new Error('Rust harness is required for memory access.')
+    return client.memoryPreferences(patch)
+  })
+  ipcMain.handle('memory:conversation', async (event: IpcMainInvokeEvent, conversationId: string, mode?: ConversationMemoryMode, withReview?: boolean) => {
+    if (!primaryChatSender(event) || !mayAccessChat(event, conversationId) || isSideChatId(conversationId) || isCompanionThread(conversationId)) {
+      throw new Error('Local chat required')
+    }
+    const client = await selectedRustProjectClient()
+    if (!client) throw new Error('Rust harness is required for memory access.')
+    if (mode || withReview) {
+      const current = await chatHistory?.get(conversationId)
+      if (!current || current.id !== conversationId || current.groupId || current.channelBindingId) throw new Error('Local chat required')
+      if (withReview) return client.conversationMemoryReview(conversationId)
+      await client.ensureConversation(conversationId, current.title, current.agentId)
+    }
+    return client.conversationMemory(conversationId, mode)
+  })
   ipcMain.handle('memory:list', async (_event: IpcMainInvokeEvent, options?: { query?: string; scopes?: MemorySearchScope[]; memoryTypes?: MemoryType[]; limit?: number; scopeType?: AgentMemoryScope; scopeId?: string }) => {
     const scopes = options?.scopes || (options?.scopeType && options?.scopeId
       ? [{ scopeType: options.scopeType, scopeId: options.scopeId }]
@@ -3405,6 +3442,7 @@ export function setupIPC (): void {
   ipcMain.handle('memory:setEmbeddingSettings', async (_event: IpcMainInvokeEvent, settings: MemoryEmbeddingSettings) => {
     settingsStore!.saveMemoryEmbeddingSettings({
       enabled: settings?.enabled === true,
+      cliQueries: settings?.cliQueries === true,
       providerId: typeof settings?.providerId === 'string' ? settings.providerId : undefined,
       modelId: typeof settings?.modelId === 'string' ? settings.modelId : undefined
     })

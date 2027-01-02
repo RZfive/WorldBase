@@ -10,6 +10,8 @@
 
 火山组可分别查看[仓库修复、复杂交付与多轮纠错](results/agent-ark.md)和[公式对照与直接编辑 XLSX](results/agent-ark-extra.md)。以下原表仍使用 OpenCode Go。
 
+[本地记忆实测](results/local-memory.md)记录检索和跨端回答的阶段结果，单列尚未完成的实际工程复测。[复测步骤](../scripts/memory-eval/README.md)说明如何固定数据、模型、留出集与项目历史。
+
 ## 从这次结果继续优化
 
 - **对照成绩**　用 [C96 三轮记录](results/agent-generalization.md#如何核对)对照首次通过率、三轮稳定性、修订、缓存和用量。优先核对[未通过的交付](results/agent-generalization.md#失分与逐题记录)，同时检查在其他仓库和任务上的误报。

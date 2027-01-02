@@ -2373,7 +2373,7 @@ impl Tool for WorkspaceListFilesTool {
         "list_workspace_files"
     }
     fn description(&self) -> &str {
-        "List workspace files and folders."
+        "List workspace files and folders. If present, candidate_files suggests current paths by name, recent edits and related checked tasks. Verify them before editing."
     }
     fn input_schema(&self) -> Value {
         json!({"type":"object","properties":{"dir_path":{"type":"string","description":"Relative to the primary folder or absolute in a selected folder. Defaults to the primary folder."}}})
@@ -2471,6 +2471,7 @@ impl Tool for WorkspaceListFilesTool {
         if !rel.is_empty() {
             result["dir_path"] = json!(rel);
         }
+        crate::memory_tools::attach_file_hints(services, None, &mut result).await;
         Ok(result)
     }
 }

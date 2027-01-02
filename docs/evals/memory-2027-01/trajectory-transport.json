@@ -1,0 +1,17 @@
+{
+  "build": "36b794fd15b2a4201d0ee439b1e12c3009d0cf292150b594b6bc48cc29521bdc",
+  "limit": 8,
+  "matching": 120,
+  "matching_nonempty": 120,
+  "model_calls": 0,
+  "n": 120,
+  "panel": "trajectory",
+  "protocol": "940c21249ea749d68a4c8929fdb60fcbffb4207117d6ec8aedcc88768a0efe68",
+  "sample": "f37b3d901d4f12141a1fdbfcc52f5d2a506ef26c8bbdbeea535922f775c404cf",
+  "strategy": "steps",
+  "trace": "0bd290d11cc8e68894db160baed993864e974ed7dd0f641799bf811c1ba43afd",
+  "with_sessions": {
+    "cli": 120,
+    "desktop": 120
+  }
+}

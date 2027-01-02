@@ -1,4 +1,5 @@
 mod guided;
+mod memories;
 mod provider;
 use crate::commands;
 use crate::tui;
@@ -88,9 +89,21 @@ pub struct Options {
     /// 编辑后要求编码验证
     #[arg(long)]
     require_verification: bool,
-    /// 启用用户和 Agent 的长期记忆召回与写入
+    /// 兼容旧用法。默认跟随全局记忆设置，单独指定此项时不额外查找对话历史
     #[arg(long)]
     memory: bool,
+    /// 关闭当前会话的长期记忆和跨对话访问，也适用于以后恢复此会话
+    #[arg(long, conflicts_with_all=["memory","memory_history","memory_read_only"])]
+    no_memory: bool,
+    /// 当前会话的记忆只读，不自动更新，已关闭的会话仍保持关闭
+    #[arg(long)]
+    memory_read_only: bool,
+    /// 本次允许模型查找当前身份可见的其他本地对话，仍受已有权限限制
+    #[arg(long, conflicts_with = "no_memory_history")]
+    memory_history: bool,
+    /// 本次不查找其他会话，即使已在设置中授权
+    #[arg(long)]
+    no_memory_history: bool,
     /// 启用系统屏幕观察与输入工具，需终端交互和系统授权
     #[arg(long)]
     computer_use: bool,
@@ -148,12 +161,49 @@ impl Options {
         self.plan |= outer.plan;
         self.require_verification |= outer.require_verification;
         self.memory |= outer.memory;
+        self.memory_history |= outer.memory_history;
+        self.no_memory |= outer.no_memory;
+        self.memory_read_only |= outer.memory_read_only;
+        self.no_memory_history |= outer.no_memory_history;
+        self.validate_memory_flags()?;
         self.computer_use |= outer.computer_use;
         self.desktop |= outer.desktop;
         self.json |= outer.json;
         self.tui |= outer.tui;
         self.no_tui |= outer.no_tui;
         Ok(())
+    }
+
+    fn validate_memory_flags(&self) -> Result<()> {
+        ensure!(
+            !self.no_memory || !(self.memory || self.memory_history || self.memory_read_only),
+            "--no-memory 不能和启用或只读记忆的选项同时使用"
+        );
+        ensure!(
+            !(self.memory_history && self.no_memory_history),
+            "跨会话权限选项冲突"
+        );
+        Ok(())
+    }
+
+    fn memory_limit(&self) -> worldbase_protocol::types::MemoryMode {
+        use worldbase_protocol::types::MemoryMode;
+        if self.no_memory {
+            MemoryMode::Off
+        } else if self.memory_read_only {
+            MemoryMode::ReadOnly
+        } else {
+            MemoryMode::Normal
+        }
+    }
+
+    fn memory_grants(&self, allowed: &[String], saved_history: bool) -> (bool, bool) {
+        let local = !self.plan && !self.no_memory;
+        let history = local
+            && !self.no_memory_history
+            && (self.memory_history || (saved_history && !self.memory))
+            && (allowed.is_empty() || allowed.iter().any(|name| name == "search_conversations"));
+        (local, history)
     }
 
     fn tools(&self) -> Result<Vec<String>> {
@@ -284,6 +334,7 @@ struct Chat {
     root: PathBuf,
     opts: Options,
     current: Option<ConversationMeta>,
+    memories: memories::Control,
 }
 
 impl Chat {
@@ -326,6 +377,11 @@ impl Chat {
         ensure!(tty || !opts.computer_use, "--computer-use 需要交互式终端");
         let s = selection(&self.hub, opts)?;
         let allowed = opts.tools()?;
+        opts.validate_memory_flags()?;
+        let store = &self.hub.store;
+        let saved_history = store.memory_preferences().is_ok_and(|p| p.cli_history);
+        let (local_memory, history) = opts.memory_grants(&allowed, saved_history);
+        let limit = opts.memory_limit();
         let sections = if opts.plan {
             vec!["Only inspect the selected workspace and propose a concrete plan. Ask for clarification where needed. Do not perform changes."]
         } else {
@@ -365,14 +421,21 @@ impl Chat {
         }
         if self.current.is_none() {
             let title = opts.title.clone().unwrap_or_else(|| compact(text, 52));
-            let c = self
-                .hub
-                .store
-                .create_conversation(&title, opts.agent.as_deref())?;
+            let c = self.hub.store.create_conversation_with_memory(
+                &title,
+                opts.agent.as_deref(),
+                self.memories
+                    .initial
+                    .narrow(limit.can_read(), limit.can_update()),
+            )?;
             session::remember(&self.hub.store, &c.id, &self.root)?;
             self.current = Some(c);
         }
         let id = &self.current.as_ref().unwrap().id;
+        if limit != worldbase_protocol::types::MemoryMode::Normal {
+            store.restrict_conversation_memory(id, limit)?;
+        }
+        let history = history && store.live_memory_mode(Some(id)).can_read();
         let params = json!({
             "conversationId":id,"text":text,"contentParts":parts,
             "agentId":opts.agent,"model":s.model,"providerId":s.provider_id,
@@ -385,11 +448,21 @@ impl Chat {
             // enableThinking. In auto mode inherit both switches from the route.
             "enableThinking":opts.effort.as_ref().map(|_| true),
             "persistentReasoning":opts.effort.as_ref().map(|_| false),
-            "reasoningEffort":opts.effort,"localMemoryText":(opts.memory && !opts.plan).then_some(text)
+            "reasoningEffort":opts.effort,"localMemoryText":local_memory.then_some(text),
+            "folderMemory":local_memory, "crossConversationRecall":history,
+            "memoryMode":limit,"requireCliHistory":history && !opts.memory_history
         });
         opts.images.clear();
+        // Only query a desktop-owned index for this authorized conversation.
+        // An absent or stale index always keeps the local search path.
+        let _index =
+            (local_memory && limit.can_read() && store.live_memory_mode(Some(id)).can_read())
+                .then(|| profiles::embedding::allow_index_query(&self.hub, id))
+                .flatten();
         turn::send(&self.hub, params, opts, tty, steering).await?;
-        session::publish(&self.hub.store, id);
+        let publish_history = history
+            && (opts.memory_history || store.memory_preferences().is_ok_and(|p| p.cli_history));
+        session::publish(store, id, publish_history);
         Ok(())
     }
 
@@ -421,6 +494,7 @@ impl Chat {
             session::history(store, &c.id, 6)?;
         }
         self.current = Some(c);
+        self.memories = Default::default();
         Ok(())
     }
 
@@ -517,6 +591,12 @@ impl Chat {
                 };
                 tui::account(account::execute(cmd, store.data_dir())).await?;
             }
+            "memories" => {
+                let id = self.current.as_ref().map(|c| c.id.as_str());
+                for line in self.memories.command(store, id, &self.opts, args)? {
+                    output!("  {line}");
+                }
+            }
             "status" => {
                 status(&self.hub, &self.root, &self.opts)?;
                 if let Some(c) = &self.current {
@@ -541,6 +621,7 @@ impl Chat {
                 // creates a conversation, so repeated resets leave no empty rows.
                 tui::reset();
                 self.current = None;
+                self.memories = Default::default();
                 self.opts.title = (!args.is_empty()).then(|| args.to_owned());
                 self.opts.images.clear();
                 tui::feedback(if name == "clear" {
@@ -559,7 +640,7 @@ impl Chat {
             "rename" => {
                 ensure!(!args.is_empty(), "用法 /rename 新标题");
                 store.rename_conversation(self.current_id()?, args)?;
-                session::publish(store, self.current_id()?);
+                session::publish(store, self.current_id()?, false);
                 if let Some(c) = &mut self.current {
                     c.title = args.into();
                 }
@@ -612,6 +693,7 @@ impl Chat {
                 self.opts.images.clear();
                 tui::reset();
                 self.current = None;
+                self.memories = Default::default();
                 output!("已切换 Agent，将开始新会话");
             }
             "skill" => {
@@ -948,6 +1030,7 @@ pub async fn start(
         root,
         opts: args.options,
         current: None,
+        memories: Default::default(),
     };
     if fullscreen {
         tui::run(async {
@@ -1001,4 +1084,44 @@ pub async fn start(
         clean(&model_label(&chat.hub, &chat.opts))
     );
     chat.repl().await
+}
+
+#[cfg(test)]
+mod memory_tests {
+    use super::Options;
+
+    #[test]
+    fn history_requires_a_separate_explicit_grant() {
+        let mut opts = Options::default();
+        assert_eq!(opts.memory_grants(&[], false), (true, false));
+        assert_eq!(opts.memory_grants(&[], true), (true, true));
+        opts.no_memory_history = true;
+        assert_eq!(opts.memory_grants(&[], true), (true, false));
+        opts.no_memory_history = false;
+        opts.memory = true;
+        assert_eq!(opts.memory_grants(&[], true), (true, false));
+        let mut outer = Options::default();
+        outer.memory_history = true;
+        opts.inherit(outer).unwrap();
+        assert_eq!(opts.memory_grants(&[], false), (true, true));
+        opts.memory = false;
+        assert_eq!(
+            opts.memory_grants(&["memory_search".into()], true),
+            (true, false)
+        );
+        assert_eq!(
+            opts.memory_grants(&["search_conversations".into()], false),
+            (true, true)
+        );
+        opts.plan = true;
+        assert_eq!(opts.memory_grants(&[], true), (false, false));
+        opts.plan = false;
+        assert!(opts
+            .inherit(Options {
+                no_memory: true,
+                ..Default::default()
+            })
+            .is_err());
+        assert_eq!(opts.memory_grants(&[], true), (false, false));
+    }
 }

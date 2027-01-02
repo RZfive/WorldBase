@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
 import test from 'node:test'
 import { parse } from 'vue/compiler-sfc'
-import { hasAdditionalMemoryDetails } from '../src/renderer/utils/memory-card-content.ts'
+import { memoryDisplay, editedMemoryTags, visibleMemoryTags, hasAdditionalMemoryDetails } from '../src/renderer/utils/memory-card-content.ts'
 
 const file = new URL('../src/renderer/components/settings/MemorySettingsPanel.vue', import.meta.url)
 const { descriptor, errors } = parse(await fs.readFile(file, 'utf8'), { filename: file.pathname })
@@ -71,4 +71,22 @@ test('independent legacy AI details remain available without rewriting the origi
   const before = JSON.stringify(entry)
   assert.equal(hasAdditionalMemoryDetails(entry), true)
   assert.equal(JSON.stringify(entry), before)
+})
+
+test('evidence metadata stays out of editable tags and survives an ordinary tag edit', () => {
+  const entry = { tags: ['user-stated', 'standing-rule', 'weekly', 'workflow-edit'] }
+  assert.deepEqual(visibleMemoryTags(entry), ['weekly'])
+  assert.deepEqual(editedMemoryTags(entry, 'weekly'), entry.tags)
+  assert.deepEqual(editedMemoryTags(entry, 'weekly, review, review, observed, ai-selected'), [
+    'user-stated', 'standing-rule', 'workflow-edit', 'weekly', 'review'
+  ])
+})
+
+test('generated procedures use localized display labels without rewriting user-authored text or tool names', () => {
+  const source = { title: '前端修复 · 验证记录', summary: '定位相关代码 → 修改文件 → node --test' }
+  const entry = { ...source, origin: 'automatic', memoryType: 'step', tags: ['workflow', 'observed'] }
+  assert.deepEqual(memoryDisplay(entry, 'en-US'), { title: 'Frontend · Bug fix · Checks', summary: 'Find code → Edit files → node --test' })
+  assert.deepEqual(memoryDisplay(entry, 'zh-CN'), source)
+  assert.deepEqual(memoryDisplay({ ...entry, origin: 'manual' }, 'en-US'), source)
+  assert.deepEqual(memoryDisplay({ ...entry, tags: ['user-stated'] }, 'en-US'), source)
 })

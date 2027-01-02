@@ -10,7 +10,7 @@ import { createInterface } from 'node:readline'
 const root = await mkdtemp(join(tmpdir(), 'worldbase-memory-'))
 const binary = resolve(process.argv.slice(2).find(a => !a.startsWith('--')) || 'harness-rs/target/debug/worldbase-app-server')
 const child = spawn(binary, ['--workspace', root, '--data-dir', join(root, 'data')], {
-  cwd: root, timeout: 90000, env: { PATH: process.env.PATH, HOME: root, TMPDIR: root },
+  cwd: root, timeout: 180000, env: { PATH: process.env.PATH, HOME: root, TMPDIR: root },
   stdio: ['pipe', 'pipe', 'inherit']
 })
 const exited = once(child, 'exit')
@@ -80,9 +80,74 @@ try {
     await call('memory.ingest', { scopes, userMessages: ['继续'], toolNames: ['read_file', 'task_' + i] })
   }
   const steps = (await list(scopes)).length
-  checks.stepBudget = steps > 0 && steps <= 48
+  checks.clientToolNamesCannotAttestSuccess = steps === 0
+  const project = [{ scopeType: 'project', scopeId: 'isolated' }]
+  const routine = (sequence, text) => call('memory.ingest', {
+    scopes: project, userMessages: [text], targetProjectId: 'isolated',
+    sourceSessionId: 'run-' + sequence
+  })
+  // Alternate revisions and repeated sightings across independent runs.
+  // Replaying a recent stale delivery may neither replace nor corroborate.
+  const before = '本项目的发布流程是先测试，再打包。'
+  const after = '把本项目的发布流程改成先测试，再人工验收。'
+  const { entries: [initial] } = await routine(0, before)
+  for (let i = 1; i < 600; i++) await routine(i, i % 8 < 4 ? before : after)
+  await routine(595, before)
+  await routine(599, after)
+  const rows = await list(project)
+  checks.boundedUpdates = rows.length === 1 && rows[0].id === initial.id &&
+    rows[0].revision === 150 && rows[0].evidenceCount === 4
+  checks.currentMeaning = rows[0].sourceText === after && !JSON.stringify(rows).includes('打包')
+  checks.projectIsolation = !(await list([{ scopeType: 'project', scopeId: 'other' }])).length
+  await routine(600, '忘记本项目的发布流程。')
+  await routine(599, after)
+  checks.replayAfterForgetting = !(await list(project)).length
+  const { entries: [launch] } = await routine(601, '本项目发布流程是先测试，再构建，最后验收。')
+  const amendment = '本项目发布流程在构建后加一步冒烟检查。'
+  await routine(602, amendment)
+  await routine(602, amendment)
+  const revised = await list(project)
+  checks.replayIncrementalEdit = revised.length === 1 && revised[0].id === launch.id &&
+    revised[0].revision === 2 && revised[0].sourceText === amendment &&
+    revised[0].summary.includes('测试 → 构建 → 冒烟检查 → 验收')
+  await routine(603, '本项目发布流程在不存在的步骤前插入备份。')
+  const unchanged = await list(project)
+  checks.unmatchedEditPreservesSequence = unchanged.length === 1 &&
+    unchanged[0].revision === 2 && unchanged[0].summary === revised[0].summary
+  await routine(604, '把本项目发布流程里的冒烟检查换成集成测试。')
+  const [replacement] = await list(project)
+  checks.incrementalReplacement = replacement.id === launch.id && replacement.revision === 3 &&
+    replacement.summary.includes('测试 → 构建 → 集成测试 → 验收') && !replacement.summary.includes('冒烟')
+  const profile = () => call('memory.list', { scopes: user('profile'), withInsights: true })
+  await ingest('profile', '我喜欢吃苹果、香蕉、草莓。')
+  const snapshot = await profile()
+  checks.grouped = snapshot.entries.length === 3 && snapshot.insights.length === 1 &&
+    snapshot.insights[0].entryIds.length === 3 && snapshot.insightsPartial === false
+  await ingest('profile', '我不喜欢吃香蕉。')
+  const updated = await profile()
+  checks.correctedInsight = updated.entries.length === 3 && updated.insights.length === 2 &&
+    updated.insights.some(i => i.entryIds.length === 1 && i.summary.includes('不喜欢吃香蕉')) &&
+    updated.insights.some(i => i.entryIds.length === 2 && !i.summary.includes('香蕉'))
+  const { id: conversationId } = await call('conversation.create', { memoryMode: 'readOnly' })
+  const contribution = () => call('memory.ingest', {
+    scopes: user('local-user'), userMessages: ['我的默认编辑器是 Zed。'], sourceConversationId: conversationId
+  })
+  const mode = mode => call('memory.conversation', { conversationId, mode })
+  const review = () => call('memory.conversation', { conversationId, withReview: true })
+  checks.readOnly = !(await contribution()).entries.length
+  await mode('off')
+  const disabled = await review()
+  checks.off = !disabled.review.useMemory && !disabled.review.updateMemory &&
+    !(await contribution()).entries.length
+  await mode('normal')
+  await call('memory.preferences', { updateMemory: false })
+  checks.pauseLearning = !(await contribution()).entries.length && !(await list(user('local-user'))).length
+  await call('memory.preferences', { updateMemory: true })
+  await contribution()
+  const latest = (await review()).review.recent
+  checks.review = latest.length === 1 && latest[0].summary.includes('Zed') && !latest[0].sourceText
   const failed = Object.keys(checks).filter(k => !checks[k])
-  console.log(JSON.stringify({ checks: Object.keys(checks).length, failed, stepsAfter200: steps }))
+  console.log(JSON.stringify({ checks: Object.keys(checks).length, failed, stepsAfter200: steps, workflowRowsAfter600: rows.length, revision: rows[0].revision }))
   if (failed.length && process.argv.includes('--check')) process.exitCode = 1
 } finally {
   child.stdin.end()

@@ -256,7 +256,213 @@ pub(crate) fn migrate_transcript_store(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// An incomplete search must not be read as proof that no fact exists.
+#[derive(Default)]
+pub struct ChatTextPage {
+    pub title: Option<String>,
+    pub hits: Vec<TranscriptHit>,
+    pub truncated: bool,
+}
+
+/// Snapshot used by cross-chat tools. A title may itself have been
+/// generated from the first user message, even after that turn opted out.
+#[derive(Default)]
+pub struct CrossChatView {
+    pub title: Option<String>,
+    pub visible: HashSet<i64>,
+}
+
 impl Store {
+    /// Re-check the original rows after a lookup, including their owning
+    /// request. A tool result in the "user" role is not a new human turn.
+    /// Within the current conversation, transcript recovery stays unchanged.
+    pub fn cross_chat_view(
+        &self,
+        reader: Option<&str>,
+        conversation: &str,
+        candidates: &[(i64, &str)],
+    ) -> Result<CrossChatView> {
+        use worldbase_privacy::has_unresolved_mask;
+        const MAX_TEXT: usize = 256 * 1024;
+        let mut view = CrossChatView::default();
+        if super::is_companion_conversation(conversation) {
+            return Ok(view);
+        }
+        let conn = self.conn.lock().unwrap();
+        let tx = conn.unchecked_transaction()?;
+        let Some(title) = tx.query_row(
+            "SELECT title FROM conversations
+             WHERE id=?1 AND catalog_listed=1 AND memory_mode='normal'
+               AND COALESCE(agent_id,'')=COALESCE((SELECT agent_id FROM conversations WHERE id=?2),'')
+               AND NOT (id GLOB 'group-*' AND agent_id IS NOT NULL)",
+            params![conversation,reader], |row|row.get::<_, String>(0),
+        ).optional()? else {return Ok(view)};
+        let allowed = |text: &str| {
+            !has_unresolved_mask(text)
+                && !super::ingest::storage_opt_out(text)
+                && super::history_consent::withdrawal(text).is_none()
+        };
+        let first = tx.query_row(
+            "SELECT id,CASE WHEN memory_withheld=0 AND length(CAST(content AS BLOB))<=?2 THEN content END
+             FROM messages WHERE conversation_id=?1 AND role='user' AND tool_results_json='[]'
+             ORDER BY id LIMIT 1",
+            params![conversation, MAX_TEXT], |row|Ok((row.get::<_,i64>(0)?,row.get::<_,Option<String>>(1)?)),
+        ).optional()?;
+        let visible = |id: i64, content: Option<String>| -> Result<bool> {
+            let Some(text) = content.filter(|s| allowed(s)) else {
+                return Ok(false);
+            };
+            Ok(!super::history_consent::withdrawn_after(
+                &tx,
+                conversation,
+                id,
+                &text,
+            )?)
+        };
+        if allowed(&title)
+            && match first {
+                Some((id, content)) => visible(id, content)?,
+                None => true,
+            }
+        {
+            view.title = Some(title);
+        }
+        let mut request = tx.prepare_cached(
+            "SELECT u.id,CASE WHEN u.memory_withheld=0 AND length(CAST(u.content AS BLOB))<=?3 THEN u.content END
+             FROM messages m JOIN messages u ON u.id=(
+               SELECT id FROM messages WHERE conversation_id=?1 AND id<=m.id
+               AND role='user' AND tool_results_json='[]' ORDER BY id DESC LIMIT 1)
+             WHERE m.conversation_id=?1 AND m.id=?2 AND m.role IN ('user','assistant') AND m.content=?4
+               AND m.tool_results_json='[]' AND m.memory_withheld=0"
+        )?;
+        for &(id, text) in candidates {
+            if text.len() > MAX_TEXT || has_unresolved_mask(text) {
+                continue;
+            }
+            if let Some((user, content)) = request
+                .query_row(params![conversation, id, MAX_TEXT, text], |row| {
+                    Ok((row.get::<_, i64>(0)?, row.get::<_, Option<String>>(1)?))
+                })
+                .optional()?
+            {
+                if visible(user, content)? {
+                    view.visible.insert(id);
+                }
+            }
+        }
+        Ok(view)
+    }
+
+    /// Search only chat text when crossing a conversation boundary. The
+    /// ordinary transcript index also contains tool names and raw results.
+    /// Filtering after a LIMIT there could both disclose internal data and
+    /// let hidden results crowd out a later visible match.
+    pub fn search_chat_text(
+        &self,
+        reader: Option<&str>,
+        conversation: &str,
+        query: &str,
+        role: Option<&str>,
+        limit: u32,
+    ) -> Result<ChatTextPage> {
+        const MAX_CANDIDATES: usize = 1024;
+        let identity = super::IdentityQuery::new(query);
+        let limit = limit.min(51) as usize;
+        if limit == 0
+            || identity.blocked()
+            || !matches!(role, None | Some("assistant" | "user"))
+            || !self.catalog_access(reader, conversation)?
+        {
+            return Ok(ChatTextPage::default());
+        }
+        let mut values: Vec<SqlValue> = vec![
+            conversation.to_owned().into(),
+            role.map(str::to_string).into(),
+            0_i64.into(),
+        ];
+        let predicate = if identity.local_only() {
+            values.push(serde_json::to_string(&identity.compact_needles())?.into());
+            // Match a superset here. Check the complete contact below to
+            // distinguish aliases, similar domains and overlapping numbers.
+            "EXISTS (SELECT 1 FROM json_each(?4) needle
+             WHERE instr(replace(replace(lower(content),' ',''),'-',''),needle.value)>0)"
+                .to_owned()
+        } else {
+            let terms = authoritative_query_terms(query);
+            if terms.is_empty() {
+                return Ok(ChatTextPage::default());
+            }
+            let mut parts = vec![];
+            for term in terms {
+                values.push(like_pattern(&term).into());
+                parts.push(format!("content LIKE ?{} ESCAPE '\\'", values.len()));
+            }
+            parts.join(" AND ")
+        };
+        let sql = format!(
+            "SELECT id, role, content, created_at FROM messages
+            WHERE conversation_id=?1 AND (?2 IS NULL OR role=?2) AND id>?3
+              AND role IN ('user','assistant') AND memory_withheld=0
+              AND tool_results_json='[]' AND length(CAST(content AS BLOB)) BETWEEN 1 AND 262144
+              AND {predicate} ORDER BY id LIMIT 32"
+        );
+        let mut hits = Vec::new();
+        let mut scanned = 0;
+        loop {
+            let page = {
+                let conn = self.conn.lock().unwrap();
+                let mut stmt = conn.prepare_cached(&sql)?;
+                let rows = stmt.query_map(params_from_iter(&values), |r| {
+                    Ok(TranscriptHit {
+                        id: r.get(0)?,
+                        role: r.get(1)?,
+                        content: r.get(2)?,
+                        created_at: r.get(3)?,
+                        snippet: String::new(),
+                    })
+                })?;
+                rows.collect::<rusqlite::Result<Vec<_>>>()?
+            };
+            if page.is_empty() && hits.is_empty() {
+                return Ok(ChatTextPage::default());
+            }
+            let full = page.len() == 32;
+            scanned += page.len();
+            if let Some(last) = page.last() {
+                values[2] = last.id.into();
+            }
+            for mut hit in page {
+                let focus = if identity.local_only() {
+                    let Some(pos) = identity.first_match(&hit.content) else {
+                        continue;
+                    };
+                    pos
+                } else {
+                    find_query_match(&hit.content, query).map_or(0, |p| p.0)
+                };
+                hit.snippet = worldbase_privacy::memory_window(&hit.content, focus, 360);
+                if identity.local_only() && identity.first_match(&hit.snippet).is_none() {
+                    continue;
+                }
+                hits.push(hit);
+            }
+            let rows: Vec<_> = hits.iter().map(|h| (h.id, h.content.as_str())).collect();
+            // Recheck earlier hits too. Visibility, content and any
+            // withdrawals must agree in the same read transaction.
+            let view = self.cross_chat_view(reader, conversation, &rows)?;
+            hits.retain(|hit| view.visible.contains(&hit.id));
+            if hits.len() >= limit || !full || scanned >= MAX_CANDIDATES {
+                let truncated = hits.len() > limit || full;
+                hits.truncate(limit);
+                return Ok(ChatTextPage {
+                    title: view.title,
+                    hits,
+                    truncated,
+                });
+            }
+        }
+    }
+
     /// Search the durable transcript for one conversation.
     ///
     /// FTS5 is attempted first. CJK and unspaced queries always run an
@@ -1466,11 +1672,16 @@ mod tests {
         }
 
         let store = Store::open(&db.path()).unwrap();
-        let indexed: i64 = store.conn.lock().unwrap().query_row(
-            "SELECT count(*) FROM messages_fts WHERE messages_fts MATCH 'searchable'",
-            [],
-            |row| row.get(0),
-        ).unwrap();
+        let indexed: i64 = store
+            .conn
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT count(*) FROM messages_fts WHERE messages_fts MATCH 'searchable'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
         assert_eq!(indexed, 2);
         let reopened_hits = store
             .search_messages(&conversation_id, "searchable", None, None, 10)

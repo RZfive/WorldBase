@@ -256,6 +256,7 @@ export class ChatHistoryStore {
     })
   }
 
+  memoryFolderNames (scopeIds: string[]): Promise<Record<string, string>> { return this.call('memoryFolderNames', scopeIds) }
   list (): Promise<ConversationListEntry[]> { return this.call('list') }
   get (id: string, options?: { includeTurnDurations?: boolean }): Promise<Conversation | null> {
     return this.call('get', id, options)

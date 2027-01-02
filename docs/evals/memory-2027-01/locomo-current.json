@@ -1,0 +1,416 @@
+{
+  "questions": 1986,
+  "dataset": "LoCoMo-10",
+  "excludedIncompleteEvidence": 13,
+  "chunks": 5882,
+  "answerable": {
+    "n": 1527,
+    "hit1": {
+      "before": 0.466929,
+      "after": 0.494434,
+      "improved": 106,
+      "regressed": 64
+    },
+    "hit5": {
+      "before": 0.713163,
+      "after": 0.746562,
+      "improved": 95,
+      "regressed": 44
+    },
+    "recall5": {
+      "before": 0.642136,
+      "after": 0.675373,
+      "improved": 125,
+      "regressed": 63
+    },
+    "all5": {
+      "before": 0.587426,
+      "after": 0.6241,
+      "improved": 84,
+      "regressed": 28
+    },
+    "hit10": {
+      "before": 0.774067,
+      "after": 0.796988,
+      "improved": 77,
+      "regressed": 42
+    },
+    "all10": {
+      "before": 0.650295,
+      "after": 0.672561,
+      "improved": 68,
+      "regressed": 34
+    },
+    "mrr10": {
+      "before": 0.573748,
+      "after": 0.600262,
+      "improved": 286,
+      "regressed": 177
+    }
+  },
+  "dialogueSplit": {
+    "development": {
+      "conversations": 6,
+      "n": 879,
+      "hit1": {
+        "before": 0.481229,
+        "after": 0.513083,
+        "improved": 63,
+        "regressed": 35
+      },
+      "hit5": {
+        "before": 0.716724,
+        "after": 0.74289,
+        "improved": 47,
+        "regressed": 24
+      },
+      "recall5": {
+        "before": 0.644863,
+        "after": 0.673838,
+        "improved": 63,
+        "regressed": 33
+      },
+      "all5": {
+        "before": 0.585893,
+        "after": 0.622298,
+        "improved": 45,
+        "regressed": 13
+      },
+      "hit10": {
+        "before": 0.778157,
+        "after": 0.790671,
+        "improved": 39,
+        "regressed": 28
+      },
+      "all10": {
+        "before": 0.650739,
+        "after": 0.672355,
+        "improved": 40,
+        "regressed": 21
+      },
+      "mrr10": {
+        "before": 0.585665,
+        "after": 0.609939,
+        "improved": 151,
+        "regressed": 109
+      }
+    },
+    "retest": {
+      "conversations": 4,
+      "n": 648,
+      "hit1": {
+        "before": 0.447531,
+        "after": 0.469136,
+        "improved": 43,
+        "regressed": 29
+      },
+      "hit5": {
+        "before": 0.708333,
+        "after": 0.751543,
+        "improved": 48,
+        "regressed": 20
+      },
+      "recall5": {
+        "before": 0.638436,
+        "after": 0.677455,
+        "improved": 62,
+        "regressed": 30
+      },
+      "all5": {
+        "before": 0.589506,
+        "after": 0.626543,
+        "improved": 39,
+        "regressed": 15
+      },
+      "hit10": {
+        "before": 0.768519,
+        "after": 0.805556,
+        "improved": 38,
+        "regressed": 14
+      },
+      "all10": {
+        "before": 0.649691,
+        "after": 0.67284,
+        "improved": 28,
+        "regressed": 13
+      },
+      "mrr10": {
+        "before": 0.557584,
+        "after": 0.587137,
+        "improved": 135,
+        "regressed": 68
+      }
+    }
+  },
+  "protocol": "text-only turns",
+  "beforeSha256": "9918894c67e1dbe352fbe1ee3f0ce91c5e8d085e5a4fb27bbc4ff3c39cd46084",
+  "afterSha256": "cc6d2658893087d8b6d6501d56e9bc8e0086a9ce36e4c1e250db29180797b499",
+  "bootstrap": {
+    "unit": "conversation",
+    "units": 10,
+    "draws": 5000,
+    "seed": 73019,
+    "pairedDelta95Percentile": {
+      "hit1": [
+        0.016107,
+        0.041667
+      ],
+      "hit5": [
+        0.021132,
+        0.044266
+      ],
+      "recall5": [
+        0.022908,
+        0.041429
+      ],
+      "all5": [
+        0.02235,
+        0.047677
+      ],
+      "hit10": [
+        0.007687,
+        0.037517
+      ],
+      "all10": [
+        0.012023,
+        0.032816
+      ],
+      "mrr10": [
+        0.018069,
+        0.035577
+      ]
+    }
+  },
+  "includingUnmatchedIds": {
+    "n": 1536,
+    "hit1": {
+      "before": 0.464844,
+      "after": 0.492188,
+      "improved": 107,
+      "regressed": 65
+    },
+    "hit5": {
+      "before": 0.710938,
+      "after": 0.744141,
+      "improved": 95,
+      "regressed": 44
+    },
+    "recall5": {
+      "before": 0.6389,
+      "after": 0.671943,
+      "improved": 125,
+      "regressed": 63
+    },
+    "all5": {
+      "before": 0.583984,
+      "after": 0.620443,
+      "improved": 84,
+      "regressed": 28
+    },
+    "hit10": {
+      "before": 0.771484,
+      "after": 0.794271,
+      "improved": 77,
+      "regressed": 42
+    },
+    "all10": {
+      "before": 0.646484,
+      "after": 0.66862,
+      "improved": 68,
+      "regressed": 34
+    },
+    "mrr10": {
+      "before": 0.571689,
+      "after": 0.597776,
+      "improved": 287,
+      "regressed": 179
+    }
+  },
+  "byType": {
+    "1": {
+      "n": 278,
+      "hit1": {
+        "before": 0.348921,
+        "after": 0.374101,
+        "improved": 27,
+        "regressed": 20
+      },
+      "hit5": {
+        "before": 0.611511,
+        "after": 0.629496,
+        "improved": 23,
+        "regressed": 18
+      },
+      "recall5": {
+        "before": 0.33417,
+        "after": 0.351355,
+        "improved": 42,
+        "regressed": 32
+      },
+      "all5": {
+        "before": 0.133094,
+        "after": 0.169065,
+        "improved": 12,
+        "regressed": 2
+      },
+      "hit10": {
+        "before": 0.683453,
+        "after": 0.68705,
+        "improved": 17,
+        "regressed": 16
+      },
+      "all10": {
+        "before": 0.197842,
+        "after": 0.201439,
+        "improved": 9,
+        "regressed": 8
+      },
+      "mrr10": {
+        "before": 0.459054,
+        "after": 0.473859,
+        "improved": 63,
+        "regressed": 44
+      }
+    },
+    "2": {
+      "n": 320,
+      "hit1": {
+        "before": 0.471875,
+        "after": 0.55625,
+        "improved": 32,
+        "regressed": 5
+      },
+      "hit5": {
+        "before": 0.7125,
+        "after": 0.7625,
+        "improved": 18,
+        "regressed": 2
+      },
+      "recall5": {
+        "before": 0.684115,
+        "after": 0.73099,
+        "improved": 21,
+        "regressed": 2
+      },
+      "all5": {
+        "before": 0.659375,
+        "after": 0.703125,
+        "improved": 16,
+        "regressed": 2
+      },
+      "hit10": {
+        "before": 0.76875,
+        "after": 0.80625,
+        "improved": 17,
+        "regressed": 5
+      },
+      "all10": {
+        "before": 0.715625,
+        "after": 0.74375,
+        "improved": 14,
+        "regressed": 5
+      },
+      "mrr10": {
+        "before": 0.57385,
+        "after": 0.647785,
+        "improved": 75,
+        "regressed": 23
+      }
+    },
+    "3": {
+      "n": 89,
+      "hit1": {
+        "before": 0.213483,
+        "after": 0.247191,
+        "improved": 3,
+        "regressed": 0
+      },
+      "hit5": {
+        "before": 0.426966,
+        "after": 0.426966,
+        "improved": 1,
+        "regressed": 1
+      },
+      "recall5": {
+        "before": 0.294668,
+        "after": 0.314992,
+        "improved": 5,
+        "regressed": 2
+      },
+      "all5": {
+        "before": 0.191011,
+        "after": 0.235955,
+        "improved": 4,
+        "regressed": 0
+      },
+      "hit10": {
+        "before": 0.460674,
+        "after": 0.438202,
+        "improved": 0,
+        "regressed": 2
+      },
+      "all10": {
+        "before": 0.235955,
+        "after": 0.258427,
+        "improved": 3,
+        "regressed": 1
+      },
+      "mrr10": {
+        "before": 0.305444,
+        "after": 0.316399,
+        "improved": 8,
+        "regressed": 6
+      }
+    },
+    "4": {
+      "n": 840,
+      "hit1": {
+        "before": 0.530952,
+        "after": 0.536905,
+        "improved": 44,
+        "regressed": 39
+      },
+      "hit5": {
+        "before": 0.777381,
+        "after": 0.813095,
+        "improved": 53,
+        "regressed": 23
+      },
+      "recall5": {
+        "before": 0.764881,
+        "after": 0.799603,
+        "improved": 57,
+        "regressed": 27
+      },
+      "all5": {
+        "before": 0.752381,
+        "after": 0.785714,
+        "improved": 52,
+        "regressed": 24
+      },
+      "hit10": {
+        "before": 0.839286,
+        "after": 0.867857,
+        "improved": 43,
+        "regressed": 19
+      },
+      "all10": {
+        "before": 0.819048,
+        "after": 0.845238,
+        "improved": 42,
+        "regressed": 20
+      },
+      "mrr10": {
+        "before": 0.640095,
+        "after": 0.654068,
+        "improved": 140,
+        "regressed": 104
+      }
+    }
+  },
+  "abstentions": {
+    "n": 446,
+    "emptyBefore": 0,
+    "emptyAfter": 0
+  }
+}

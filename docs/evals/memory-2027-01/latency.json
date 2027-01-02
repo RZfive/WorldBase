@@ -1,0 +1,128 @@
+{
+  "executable_sha256": "60eff629031c0700e7c1e45cf771db00e8ebae46ca927f1bb8ca448bf48e39e9",
+  "groups": {
+    "funes": {
+      "bytes": 4335988,
+      "first_ms": 84,
+      "max_ms": 69,
+      "median_ms": 61,
+      "messages": 8223,
+      "warm_ms": [
+        58,
+        58,
+        59,
+        61,
+        61,
+        62,
+        62,
+        64,
+        64,
+        69
+      ]
+    },
+    "pi": {
+      "bytes": 8631040,
+      "first_ms": 130,
+      "max_ms": 114,
+      "median_ms": 109,
+      "messages": 17064,
+      "warm_ms": [
+        105,
+        105,
+        108,
+        109,
+        109,
+        109,
+        110,
+        112,
+        114,
+        114
+      ]
+    },
+    "share-en": {
+      "bytes": 5169536,
+      "first_ms": 82,
+      "max_ms": 71,
+      "median_ms": 67,
+      "messages": 6738,
+      "warm_ms": [
+        61,
+        64,
+        64,
+        67,
+        67,
+        68,
+        69,
+        69,
+        69,
+        71
+      ]
+    },
+    "share-zh": {
+      "bytes": 4752135,
+      "first_ms": 88,
+      "max_ms": 78,
+      "median_ms": 65,
+      "messages": 6738,
+      "warm_ms": [
+        60,
+        62,
+        62,
+        64,
+        65,
+        65,
+        66,
+        71,
+        71,
+        78
+      ]
+    },
+    "swe-pt": {
+      "bytes": 4065354,
+      "first_ms": 87,
+      "max_ms": 63,
+      "median_ms": 60,
+      "messages": 7402,
+      "warm_ms": [
+        59,
+        59,
+        59,
+        59,
+        60,
+        60,
+        61,
+        62,
+        63,
+        63
+      ]
+    },
+    "swe-zh": {
+      "bytes": 12518295,
+      "first_ms": 206,
+      "max_ms": 167,
+      "median_ms": 158,
+      "messages": 22210,
+      "warm_ms": [
+        154,
+        155,
+        157,
+        158,
+        158,
+        159,
+        160,
+        161,
+        162,
+        167
+      ]
+    }
+  },
+  "inputs_sha256": {
+    "funes": "93bf3cbd7dac665b1e5d80551a7248cc1a623eb690c2cb8869c883c2e9f543bf",
+    "pi": "de5d27951e38caf0951464be3710e3d521a8d7002c9d6037729cff071940322a",
+    "share-en": "4cbe1d7098a2f30b62bddb2502e2e2ea674092ed5ac9b3bf5241762fb9162853",
+    "share-zh": "5a4803e8a2292540e6d865c97a5828858942d4fe53c07ad490700f8d0ad3b671",
+    "swe-pt": "61a59ac85256e868907bac5d2b61c42f9ec2e0322d461a973461d35663e88665",
+    "swe-zh": "5b83fb29139d0c1a2670a75eec9ab33e8fe6fd6ff685bffdf05f7aad66c935a5"
+  },
+  "protocol": "Recall-Eval, in-memory SQLite, lexical, 10 initial questions then repeat first. Import excluded."
+}

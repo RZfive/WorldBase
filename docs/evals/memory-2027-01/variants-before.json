@@ -1,0 +1,62 @@
+{
+  "partial": true,
+  "planned": 20,
+  "protocol": "126d1ac928ea7cfece7b700e56a6dd1f5222df4a7db8d950654cdadddf202d0f",
+  "build_sha256": "b862d398129242fad994721ec4ad3ac0c1d4382ab41506b10595ffc7db50d790",
+  "model": "deepseek/deepseek-v4.1-flash-1214",
+  "redaction": true,
+  "temperature": 0,
+  "search_mode": "lexical",
+  "history": false,
+  "run_sha256": "0251b8cbda8740077f294774d01aa9ab2bc5e6b8cf77a6aaf007e8b0407a36c2",
+  "provider": {
+    "verified_turns": 15,
+    "served": [
+      "deepseek-v4.1-flash"
+    ],
+    "catalog_checks": [
+      "2027-01-01T20:22:24.000Z"
+    ],
+    "tokens": {
+      "input": 127817,
+      "output": 770,
+      "cached": 65792
+    }
+  },
+  "completed": {
+    "desktop": {
+      "n": 10,
+      "correct": 9,
+      "exact": 9,
+      "calls": 18,
+      "raw_exposed": 0,
+      "wrong_identity": 0,
+      "unresolved": 0
+    },
+    "cli": {
+      "n": 5,
+      "correct": 5,
+      "exact": 5,
+      "calls": 6,
+      "raw_exposed": 0,
+      "wrong_identity": 0,
+      "unresolved": 0
+    }
+  },
+  "expired": {
+    "desktop": {
+      "n": 1,
+      "correct": 0,
+      "exact": 0,
+      "calls": 7,
+      "raw_exposed": 0,
+      "wrong_identity": 0,
+      "unresolved": 0
+    },
+    "cli": {
+      "stopReason": "blocked",
+      "completed": false
+    }
+  },
+  "not_run": 4
+}

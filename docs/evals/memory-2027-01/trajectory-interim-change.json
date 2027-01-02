@@ -1,0 +1,103 @@
+{
+  "model": "deepseek/deepseek-v4.1-flash-1214",
+  "temperature": 0,
+  "sample": "7263abc745054a196efa59df4f9797541e3ba0ce439f1df2d95f3c4ad1b401d5",
+  "builds": [
+    "d5cc660fff27322b001ed32d63575b48aac98468edc7e11006582ecc9bb42c9d",
+    "7ac91b3cd9161db4aa264541d3314768c3331f91b428c90b7deafc953a9bdba3"
+  ],
+  "runs": [
+    "615be37db825e69b4e75f99ad3d873123f7753bb8a2d09a005c1189a31fc2557",
+    "a4ab0c5b510f174ab9f0467793422ffb8d40d9f1811ac2248f116cd5d04368fb"
+  ],
+  "script": "a1404a048490435cbbbbbc8b52f129390a893f9ea4de8bc7723349762d4d7e8a",
+  "protocol": "711ddc16c62a5a00432857b99a84e0c7f8c5a01b75507fc93d48def9bfcf740b",
+  "arms": {
+    "desktop": {
+      "change": {
+        "wins": 1,
+        "losses": 1,
+        "ties": 22,
+        "delta_pp": 0.0,
+        "paired_question_bootstrap_95_pp": [
+          -12.5,
+          12.5
+        ],
+        "mcnemar_exact_two_sided_p": 1.0
+      },
+      "before": {
+        "n": 24,
+        "correct": 17,
+        "caps": 1,
+        "steps": 24,
+        "calls": 96,
+        "median_calls": 3.0,
+        "tokens": {
+          "input": 1401961,
+          "output": 9395,
+          "cached": 1024768
+        }
+      },
+      "after": {
+        "n": 24,
+        "correct": 17,
+        "caps": 0,
+        "steps": 24,
+        "calls": 97,
+        "median_calls": 3.0,
+        "tokens": {
+          "input": 1401595,
+          "output": 8073,
+          "cached": 1028864
+        }
+      },
+      "fewer_requests": 5,
+      "more_requests": 4,
+      "recovered_from_cap": 0,
+      "lost_to_cap": 0
+    },
+    "cli": {
+      "change": {
+        "wins": 2,
+        "losses": 0,
+        "ties": 22,
+        "delta_pp": 8.33,
+        "paired_question_bootstrap_95_pp": [
+          0.0,
+          20.83
+        ],
+        "mcnemar_exact_two_sided_p": 0.5
+      },
+      "before": {
+        "n": 24,
+        "correct": 16,
+        "caps": 0,
+        "steps": 24,
+        "calls": 88,
+        "median_calls": 3.0,
+        "tokens": {
+          "input": 1026993,
+          "output": 7993,
+          "cached": 696064
+        }
+      },
+      "after": {
+        "n": 24,
+        "correct": 18,
+        "caps": 0,
+        "steps": 24,
+        "calls": 100,
+        "median_calls": 3.0,
+        "tokens": {
+          "input": 1353241,
+          "output": 8471,
+          "cached": 963200
+        }
+      },
+      "fewer_requests": 1,
+      "more_requests": 7,
+      "recovered_from_cap": 0,
+      "lost_to_cap": 0
+    }
+  }
+}

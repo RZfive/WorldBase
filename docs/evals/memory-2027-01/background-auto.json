@@ -1,0 +1,52 @@
+{
+  "benchmark": "PrecisionMemBench",
+  "commit": "61a712a1754e7d27b6dee42da32a2c214b003ece",
+  "upstream_sha256": "b78b2b6be2b8ccdb6000a6253c39acf3bebb1d98c0cc4906c7fb46f32a080c31",
+  "provider": "worldbase",
+  "automatic_background": true,
+  "device": false,
+  "executable_sha256": "d9c71d08df723ce21af330e2d5307e8d59c79f233f943fca3e6dd460c6593f60",
+  "single": {
+    "n": 77,
+    "passed": 72,
+    "provider_calls": {
+      "reset": 1,
+      "add": 35,
+      "update": 0,
+      "search": 72
+    },
+    "failures": [
+      "happy-writing-scope",
+      "conflict-scope-disambiguation-redis-writing",
+      "cap-stress-kitchen-sink-exceeds-twelve",
+      "cap-stress-late-position-entity-at-risk",
+      "why-it-matters-not-indexed-blind-spot"
+    ],
+    "active": 43,
+    "active_passed": 40,
+    "mean_precision": 0.9821428571428571,
+    "mean_recall": 1.0,
+    "remaining": 34,
+    "remaining_passed": 32,
+    "explicitly_empty": 32,
+    "empty_with_noise": 2
+  },
+  "session": {
+    "n": 12,
+    "passed": 9,
+    "provider_calls": {
+      "reset": 1,
+      "add": 36,
+      "update": 1,
+      "search": 12
+    },
+    "failures": [
+      "session-drift-noise-10-turns-implicit-redis#1",
+      "session-drift-noise-10-turns-implicit-redis#4",
+      "session-drift-noise-10-turns-implicit-redis#5"
+    ],
+    "sessions": 2,
+    "all_turns_passed": 1,
+    "turns_with_drift_noise": 0
+  }
+}

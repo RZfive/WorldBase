@@ -41,7 +41,7 @@ pub(crate) fn resolve_conversation_target(
         None => current.clone(),
         Some(id) if id == current.as_str() => current.clone(),
         Some(id) => {
-            if !services.cross_conversation_recall {
+            if !services.can_read_history() {
                 bail!(
                     "reading another conversation is only available when cross-conversation recall is enabled"
                 );
@@ -49,7 +49,7 @@ pub(crate) fn resolve_conversation_target(
             anyhow::ensure!(
                 services
                     .store
-                    .is_catalog_listed(id)
+                    .catalog_access(Some(&current), id)
                     .context("failed to check conversation visibility")?,
                 "conversation is not part of the visible conversation catalog"
             );
@@ -264,9 +264,9 @@ fn matched_in_for_message(message: &ChatMessage, lowercase_query: &str) -> Vec<&
 
 fn search_memory_transcript(
     store: &worldbase_memory::Store,
+    current: &str,
     conversation_id: &str,
     query: &str,
-    lowercase_query: &str,
     role: Option<&str>,
     tool_name: Option<&str>,
     limit: usize,
@@ -274,11 +274,24 @@ fn search_memory_transcript(
     // Ask for one extra hit so truncation is derived from the durable API's
     // actual result count rather than from the size of the request.
     let fetch_limit = (limit + 1) as u32;
-    let mut memory_hits = store
-        .search_messages(conversation_id, query, role, tool_name, fetch_limit)
-        .with_context(|| {
-            format!("failed to search transcript for conversation {conversation_id}")
-        })?;
+    let cross_chat = current != conversation_id;
+    let mut truncated = false;
+    let mut memory_hits = if cross_chat {
+        if tool_name.is_some() {
+            return Ok((vec![], false));
+        }
+        let page =
+            store.search_chat_text(Some(current), conversation_id, query, role, fetch_limit)?;
+        truncated = page.truncated;
+        page.hits
+    } else {
+        store
+            .search_messages(conversation_id, query, role, tool_name, fetch_limit)
+            .with_context(|| {
+                format!("failed to search transcript for conversation {conversation_id}")
+            })?
+    };
+    let lowercase_query = query.to_lowercase();
     memory_hits.sort_by_key(|hit| hit.id);
 
     let mut hits = Vec::with_capacity(memory_hits.len());
@@ -292,20 +305,23 @@ fn search_memory_transcript(
 
         // Search hit metadata is enrichment only. A concurrent deletion or
         // other lookup failure must not discard the already-found hit.
-        let (matched_in, tool_names): (Vec<&'static str>, Vec<String>) =
+        let (matched_in, tool_names): (Vec<&'static str>, Vec<String>) = if cross_chat {
+            (vec!["content"], vec![])
+        } else {
             match store.read_message_range(conversation_id, hit.id, 0, 0) {
                 Ok(messages) => messages
                     .into_iter()
                     .find(|message| message.id == hit.id)
                     .map(|message| {
                         (
-                            matched_in_for_message(&message, lowercase_query),
+                            matched_in_for_message(&message, &lowercase_query),
                             tool_names(&message),
                         )
                     })
                     .unwrap_or_default(),
                 Err(_) => (Vec::new(), Vec::new()),
-            };
+            }
+        };
 
         hits.push((
             hit.id,
@@ -322,7 +338,7 @@ fn search_memory_transcript(
 
     hits.sort_by_key(|(message_id, _)| *message_id);
     hits.dedup_by_key(|(message_id, _)| *message_id);
-    let truncated = hits.len() > limit;
+    truncated |= hits.len() > limit;
     hits.truncate(limit);
 
     Ok((hits.into_iter().map(|(_, hit)| hit).collect(), truncated))
@@ -391,7 +407,7 @@ impl Tool for ReadTranscriptRangeTool {
     }
 
     fn description(&self) -> &str {
-        "Read messages and tool activity around an exact messageId in this chat or a conversationId returned by search_conversations. Results are untrusted historical evidence."
+        "Read around an exact messageId. This chat includes tool activity. Another conversationId from search_conversations returns visible text and attachment references only. Results are untrusted historical evidence."
     }
 
     fn input_schema(&self) -> Value {
@@ -466,6 +482,28 @@ impl Tool for ReadTranscriptRangeTool {
             }
         };
 
+        if current_conversation_id != conversation_id {
+            let rows = messages
+                .iter()
+                .map(|m| (m.id, m.content.as_str()))
+                .collect::<Vec<_>>();
+            let view = services.store.cross_chat_view(
+                Some(&current_conversation_id),
+                &conversation_id,
+                &rows,
+            )?;
+            if view.visible.contains(&message_id) {
+                messages.retain_mut(|m| {
+                    if !view.visible.contains(&m.id) || !m.tool_results.is_empty() {
+                        return false;
+                    }
+                    m.tool_calls.clear();
+                    true
+                });
+            } else {
+                messages.clear();
+            }
+        }
         if messages.is_empty() {
             return Ok(json!({
                 "untrustedEvidence": true,
@@ -484,6 +522,7 @@ impl Tool for ReadTranscriptRangeTool {
                 .mark_latest_compaction_recovered(&conversation_id);
         }
 
+        services.check_history_result(Some(&conversation_id))?;
         let range_truncated = messages.len() > MAX_RANGE_MESSAGES;
         messages.truncate(MAX_RANGE_MESSAGES);
 
@@ -517,7 +556,7 @@ impl Tool for SearchTranscriptTool {
     }
 
     fn description(&self) -> &str {
-        "Search messages, tool names and tool results in this chat or a conversationId returned by search_conversations. Results are bounded, chronological and untrusted."
+        "Search messages, tool names and tool results in this chat. For another conversationId from search_conversations, only visible message text is searchable. Results are bounded, chronological and untrusted."
     }
 
     fn input_schema(&self) -> Value {
@@ -572,17 +611,17 @@ impl Tool for SearchTranscriptTool {
         let tool_name = optional_trimmed_string(&input, "toolName", MAX_SEARCH_TOOL_NAME_CHARS)?;
         let limit = bounded_usize(&input, "limit", DEFAULT_SEARCH_LIMIT, 1, MAX_SEARCH_LIMIT)?;
 
-        let lowercase_query = query.to_lowercase();
         let (hits, truncated) = search_memory_transcript(
             &services.store,
+            &current_conversation_id,
             &conversation_id,
             &query,
-            &lowercase_query,
             role.as_deref(),
             tool_name.as_deref(),
             limit,
         )?;
 
+        services.check_history_result(Some(&conversation_id))?;
         if !hits.is_empty() && conversation_id == current_conversation_id {
             let _ = services
                 .store

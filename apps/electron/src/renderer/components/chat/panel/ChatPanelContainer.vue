@@ -17,6 +17,7 @@ import { recordVisit } from '../layout/sidebar-views'
 import { consumeNotificationFocus, sidebarNotificationFocus } from '../layout/sidebar-notification-focus'
 import type { SidebarNotification } from '../layout/sidebar-notifications'
 import ConversationTitleMenu from '../layout/ConversationTitleMenu.vue'
+import ConversationMemoryMenu from '../layout/ConversationMemoryMenu.vue'
 import { useConversationSidebarLayout } from '../layout/useConversationSidebarFolders'
 import ConversationActivityLabel from '../layout/ConversationActivityLabel.vue'
 import { conversationStatus, countActivity, type ConversationActivity } from '../layout/conversation-activity'
@@ -207,6 +208,7 @@ const {
   regularConversations,
   conversationDetailError,
   conversationDetailState,
+  threadMemory,
   createLongTermGoal,
   teamArchive,
   nextTeamTurn,
@@ -3145,6 +3147,7 @@ watch(
         @toggle-group-members="toggleGroupMembers"
       >
         <template #team>
+          <ConversationMemoryMenu v-if="!isGroupConversation && !isOnlineGroupConversation" :control="threadMemory" @manage="emit('openSettings', 'memory')" />
           <UiButton v-if="browserPages.length" type="button" size="sm" variant="ghost" class="chat-browser-pages"
             data-testid="chat-pages-open" :aria-pressed="!!viewedPage" :class="{ 'has-control': browserManual || browserBlocked }"
             :title="t('chatUi.botPages.open')" @click="showBrowserPages">
@@ -3320,7 +3323,7 @@ watch(
             </template>
           </MessageList>
 
-          <div ref="chatDock" class="chat-bottom-dock" :inert="!conversationReady">
+          <div ref="chatDock" class="chat-bottom-dock" :inert="!conversationReady || threadMemory.changing">
             <div class="chat-attention-zone" aria-live="polite">
               <ChatAttentionPanel
                 :auth-request="currentPendingAuthRequest"

@@ -1,0 +1,46 @@
+{
+  "build_sha256": "36b794fd15b2a4201d0ee439b1e12c3009d0cf292150b594b6bc48cc29521bdc",
+  "script": "2a1132e38bd97928d5e909eba8005ce978331f251dd82aec2066f970610f5b04",
+  "fixture": "3850989047a4c1eebe7e6cb82ca34c3a061de19ecda1689bbf20a26b6d5e1f85",
+  "protocol": "local one-character stream, no model, fresh chat per case",
+  "model_calls": 0,
+  "responses": 8,
+  "checks": {
+    "desktop": {
+      "bracketed": {
+        "display": true,
+        "stored": true
+      },
+      "bare": {
+        "display": true,
+        "stored": true
+      },
+      "invalid_suffix": {
+        "display": true,
+        "stored": true
+      },
+      "unissued": {
+        "display": true,
+        "stored": true
+      }
+    },
+    "cli": {
+      "bracketed": {
+        "display": true,
+        "stored": true
+      },
+      "bare": {
+        "display": true,
+        "stored": true
+      },
+      "invalid_suffix": {
+        "display": true,
+        "stored": true
+      },
+      "unissued": {
+        "display": true,
+        "stored": true
+      }
+    }
+  }
+}

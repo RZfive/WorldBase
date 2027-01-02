@@ -1,0 +1,186 @@
+{
+  "hits": {
+    "6b23ae370b2303e8158ee8e5/funes-memory/BAAI--bge-reranker-v2-m3.jsonl": {
+      "bytes": 150741,
+      "sha256": "aaf456c38cf26eb7f5a2377421fc0337a36fc07286ff85560416853fa7cc9115"
+    },
+    "6b23ae370b2303e8158ee8e5/sharegpt-en/BAAI--bge-reranker-v2-m3.jsonl": {
+      "bytes": 38347,
+      "sha256": "2d71e92ea4dc3a3ee48f9faa64b081e1a18a7dcd546b906656d47dcb134b1b3b"
+    },
+    "6b23ae370b2303e8158ee8e5/sharegpt-zh/BAAI--bge-reranker-v2-m3.jsonl": {
+      "bytes": 38306,
+      "sha256": "7aa579053df765efe86796b77541047ec087ddf71aa08fdd112302761da4c392"
+    },
+    "6b23ae370b2303e8158ee8e5/swe-chat-pt/BAAI--bge-reranker-v2-m3.jsonl": {
+      "bytes": 22622,
+      "sha256": "7c6d80050028b10bdd6d54258ed0ca5af245da76dc4a49eda2b54bc50429b4ed"
+    },
+    "6b23ae370b2303e8158ee8e5/swe-chat-zh/BAAI--bge-reranker-v2-m3.jsonl": {
+      "bytes": 61699,
+      "sha256": "ba3fc41c6c430cec15e9358002d904d0ad1709e6246d13c4db02167a9d9084e8"
+    },
+    "6b23ae370b2303e8158ee8e5/thomasmustier-pi-sessions/BAAI--bge-reranker-v2-m3.jsonl": {
+      "bytes": 62842,
+      "sha256": "fb8a52da2f21cf646fde0ce0655aa8dd7e97a2d40bf01299be866412ea40aba8"
+    },
+    "6b23ae37ecc075d8acb8c073/funes-memory/Alibaba-NLP--gte-reranker-modernbert-base.jsonl": {
+      "bytes": 150671,
+      "sha256": "d9fbec7669bdbc2798d079f589749e4ed480ee8dea1c278b014189b677c780f6"
+    },
+    "6b23ae37ecc075d8acb8c073/funes-memory/BAAI--bge-reranker-base.jsonl": {
+      "bytes": 150829,
+      "sha256": "720670f677ab0b4264c95d73dbbd513a7c9dbd816f82a227ba6fee38c574b4a9"
+    },
+    "6b23ae37ecc075d8acb8c073/funes-memory/BAAI--bge-reranker-v2-m3.jsonl": {
+      "bytes": 150835,
+      "sha256": "256159566a8566cfefd82c49510a0bd5d242a8fb65acdd8aa6d05b16b337d1e9"
+    },
+    "6b23ae37ecc075d8acb8c073/funes-memory/Qwen--Qwen3-Reranker-0.6B.jsonl": {
+      "bytes": 150722,
+      "sha256": "7d33e5453e934b9e96367681e291e3484f829f74d7f9f92350609627f5475f1e"
+    },
+    "6b23ae37ecc075d8acb8c073/funes-memory/bm25.jsonl": {
+      "bytes": 150507,
+      "sha256": "6c316878fccb1e170768fd46639d30269a702b2c0dff1014e00e50156eadbeb9"
+    },
+    "6b23ae37ecc075d8acb8c073/funes-memory/cross-encoder--ms-marco-MiniLM-L6-v2.jsonl": {
+      "bytes": 150746,
+      "sha256": "cbd8f5fdfc040c87932a74370a9483c1e089750cf90472af795aeda1f5e54af9"
+    },
+    "6b23ae37ecc075d8acb8c073/sharegpt-en/Alibaba-NLP--gte-reranker-modernbert-base.jsonl": {
+      "bytes": 38319,
+      "sha256": "3397f09c0726947bca98dfa8d955db48646a23876253515326c4b0de89621201"
+    },
+    "6b23ae37ecc075d8acb8c073/sharegpt-en/BAAI--bge-reranker-base.jsonl": {
+      "bytes": 38325,
+      "sha256": "5e3ee60d451a1ba85cd62013a4dedd883661cd1e7e16053fe7a31256b2f4f9a9"
+    },
+    "6b23ae37ecc075d8acb8c073/sharegpt-en/BAAI--bge-reranker-v2-m3.jsonl": {
+      "bytes": 38346,
+      "sha256": "d361e88687cb0b80d5edb66d9832c7084de9577aa5d3812bc2413990cf5e63c0"
+    },
+    "6b23ae37ecc075d8acb8c073/sharegpt-en/Qwen--Qwen3-Reranker-0.6B.jsonl": {
+      "bytes": 38331,
+      "sha256": "d7ec34dde4171172948dea7f6a2e6bbc8d4886f09b279c10a8ede2f097263016"
+    },
+    "6b23ae37ecc075d8acb8c073/sharegpt-en/bm25.jsonl": {
+      "bytes": 38335,
+      "sha256": "e15b9aa6f7b37f331885a4e91a336d930aa2e96cb40f7affbdecca52b6de1edf"
+    },
+    "6b23ae37ecc075d8acb8c073/sharegpt-en/cross-encoder--ms-marco-MiniLM-L6-v2.jsonl": {
+      "bytes": 38339,
+      "sha256": "722b583eca6f54235f288e106f6355847442e7acd93387160becd6e66528d3c0"
+    },
+    "6b23ae37ecc075d8acb8c073/sharegpt-zh/Alibaba-NLP--gte-reranker-modernbert-base.jsonl": {
+      "bytes": 38305,
+      "sha256": "4251d62bdab356c87b553b05fabb14d5a96ae1bbdf8170678df80b3c873ac0b8"
+    },
+    "6b23ae37ecc075d8acb8c073/sharegpt-zh/BAAI--bge-reranker-base.jsonl": {
+      "bytes": 38303,
+      "sha256": "b97ef7eee009299a1ddb5fb077fa67882655e2951a8b8377bbd3d905b70d0740"
+    },
+    "6b23ae37ecc075d8acb8c073/sharegpt-zh/BAAI--bge-reranker-v2-m3.jsonl": {
+      "bytes": 38308,
+      "sha256": "7cf967c758a36497e1e4317ace69626da1b625ba7a4161cc5ab0ac07cadbc324"
+    },
+    "6b23ae37ecc075d8acb8c073/sharegpt-zh/Qwen--Qwen3-Reranker-0.6B.jsonl": {
+      "bytes": 38306,
+      "sha256": "53d404261d79bdb948b72b0a0aa08a8677236720889a18663b6aff25513ed20f"
+    },
+    "6b23ae37ecc075d8acb8c073/sharegpt-zh/bm25.jsonl": {
+      "bytes": 38301,
+      "sha256": "6c9152a723eb53cb355dcfaf56e4d6567f2886030d8900e380a5dbcbaaeea28c"
+    },
+    "6b23ae37ecc075d8acb8c073/sharegpt-zh/cross-encoder--ms-marco-MiniLM-L6-v2.jsonl": {
+      "bytes": 38305,
+      "sha256": "b4997d16b5653ef352472561c85cbfa65d93271f5730c16c3d0729461c4ebf5f"
+    },
+    "6b23ae37ecc075d8acb8c073/swe-chat-pt/Alibaba-NLP--gte-reranker-modernbert-base.jsonl": {
+      "bytes": 22633,
+      "sha256": "8687a05bf0d18a658f7b732cf5b5a4d8ab0d99b0793d52d8236adf1158ec7611"
+    },
+    "6b23ae37ecc075d8acb8c073/swe-chat-pt/BAAI--bge-reranker-base.jsonl": {
+      "bytes": 22624,
+      "sha256": "63c5330c617c62b40a15e1ea10ea5aded02f5274053bed93870b9308cc118d87"
+    },
+    "6b23ae37ecc075d8acb8c073/swe-chat-pt/BAAI--bge-reranker-v2-m3.jsonl": {
+      "bytes": 22619,
+      "sha256": "2737846819a8e319767ae9781b00b644489aa81650e5bfb3f845acb60bd25185"
+    },
+    "6b23ae37ecc075d8acb8c073/swe-chat-pt/Qwen--Qwen3-Reranker-0.6B.jsonl": {
+      "bytes": 22625,
+      "sha256": "0862ec4806060f13ffa2a7329b95909870bb6329b9cf6cf1710b0d3e332ee6c1"
+    },
+    "6b23ae37ecc075d8acb8c073/swe-chat-pt/bm25.jsonl": {
+      "bytes": 22621,
+      "sha256": "7340bec1aacda18426cc78ae148dc45b9d2858c78c22ecff244d5eb21629aa1f"
+    },
+    "6b23ae37ecc075d8acb8c073/swe-chat-pt/cross-encoder--ms-marco-MiniLM-L6-v2.jsonl": {
+      "bytes": 22607,
+      "sha256": "bec22496379e890099d77b69070ed083acbe72e7ca544db6ffe487e6db2645a7"
+    },
+    "6b23ae37ecc075d8acb8c073/swe-chat-zh/Alibaba-NLP--gte-reranker-modernbert-base.jsonl": {
+      "bytes": 61693,
+      "sha256": "93133fd98583adb17546c683d5f50fd39bad081d67e6818711a58c1471224c76"
+    },
+    "6b23ae37ecc075d8acb8c073/swe-chat-zh/BAAI--bge-reranker-base.jsonl": {
+      "bytes": 61644,
+      "sha256": "0f4d4ef854ca9a53be4df72cbf2fa72a9e338079d62929e2ec198111a6e8da2a"
+    },
+    "6b23ae37ecc075d8acb8c073/swe-chat-zh/BAAI--bge-reranker-v2-m3.jsonl": {
+      "bytes": 61664,
+      "sha256": "a15142a5c1529dd8a84391d6fb9778809e62ef2594d80490600c4fb3fe542e5e"
+    },
+    "6b23ae37ecc075d8acb8c073/swe-chat-zh/Qwen--Qwen3-Reranker-0.6B.jsonl": {
+      "bytes": 61540,
+      "sha256": "574e8f6c0ef649356deadc9277fe81c991e51e661e341c938e36c056b3311e32"
+    },
+    "6b23ae37ecc075d8acb8c073/swe-chat-zh/bm25.jsonl": {
+      "bytes": 61647,
+      "sha256": "c1ce24f9de7d89bac9d67560324369b710a7a2596248adbfcde3fb9ec647c28a"
+    },
+    "6b23ae37ecc075d8acb8c073/swe-chat-zh/cross-encoder--ms-marco-MiniLM-L6-v2.jsonl": {
+      "bytes": 61726,
+      "sha256": "03cbce36bff54fe1367ccea474af1311cb44f4d2ceb2c412149cf5b4c122c752"
+    },
+    "6b23ae37ecc075d8acb8c073/thomasmustier-pi-sessions/Alibaba-NLP--gte-reranker-modernbert-base.jsonl": {
+      "bytes": 62802,
+      "sha256": "e915f3486aad015ea7014cac7ab4d8934db831a8a3c3c91af5f0059399c13353"
+    },
+    "6b23ae37ecc075d8acb8c073/thomasmustier-pi-sessions/BAAI--bge-reranker-base.jsonl": {
+      "bytes": 62804,
+      "sha256": "f0c5c8d1830b6be96d1e2473b96bdf3fe2622ed02a3e2fac9ead06f47d8cb931"
+    },
+    "6b23ae37ecc075d8acb8c073/thomasmustier-pi-sessions/BAAI--bge-reranker-v2-m3.jsonl": {
+      "bytes": 62813,
+      "sha256": "28ef26dd1263b54a46b64b9f03fff0790e73fdb69d779d68577fb85fcecd1ad5"
+    },
+    "6b23ae37ecc075d8acb8c073/thomasmustier-pi-sessions/Qwen--Qwen3-Reranker-0.6B.jsonl": {
+      "bytes": 62758,
+      "sha256": "bad31af5e6630a2f6d283e4856f1a47fe827dbbb56a3adba84bb165d3554dcba"
+    },
+    "6b23ae37ecc075d8acb8c073/thomasmustier-pi-sessions/bm25.jsonl": {
+      "bytes": 62833,
+      "sha256": "a81eec36cfd9269f2107ea8726f2daf1055fd88410f98a977932cd25e68f4a64"
+    },
+    "6b23ae37ecc075d8acb8c073/thomasmustier-pi-sessions/cross-encoder--ms-marco-MiniLM-L6-v2.jsonl": {
+      "bytes": 62807,
+      "sha256": "0797a900db057a9e6b1e6be8a3b8c430b87c3872d305cfc64e1688ed2f6dc9a9"
+    }
+  },
+  "input_blobs": {
+    "funes-memory/questions.jsonl": "d7d1f1e1818c143fb041cb0738820675c6cc43ab",
+    "funes-memory/sessions.jsonl": "caac19eb73160f4760c50eb7f3692e5761a1b18b",
+    "sharegpt/questions-en.jsonl": "7985df8e8536a90ae0ec84562add6add3471440d",
+    "sharegpt/questions-zh.jsonl": "91a4deef5a4a155add40ab5829b605cdc8ee853d",
+    "sharegpt/sessions-en.jsonl": "a38d8b6b971c50c93f13995bddcb19dc907b129a",
+    "sharegpt/sessions-zh.jsonl": "f8e1e30e044b5d2a86c919c0a4faa99e92616de6",
+    "swe-chat/questions-pt.jsonl": "613f370f884b249df4bc75e6e0e81663cdac3cf7",
+    "swe-chat/questions-zh.jsonl": "74084131e2f75fcd86f6a6deeb4a6c2005c2b959",
+    "swe-chat/sessions-pt.jsonl": "3e3561aaf4961673759d8efc736ffd737f6f85d8",
+    "swe-chat/sessions-zh.jsonl": "9cd5267ecc8588a795a2c8d2305e9a4ee1b290d7",
+    "thomasmustier-pi-sessions/questions.jsonl": "b290a7eb6144b0553cc6f0d353546e019bdbe6ff",
+    "thomasmustier-pi-sessions/sessions.jsonl": "c63ab2da612836d1e78216c98bb79f4fa94c44ab"
+  }
+}

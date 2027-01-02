@@ -3,13 +3,14 @@
 import { readFileSync } from 'node:fs'
 import assert from 'node:assert/strict'
 
-const path = process.argv[2] || new URL('../docs/evals/memory-longmemeval-s.json', import.meta.url)
+const path = process.argv[2] || new URL('../docs/evals/memory-2027-01/supported.json', import.meta.url)
 const report = JSON.parse(readFileSync(path, 'utf8'))
 const { answerable } = report
 assert.equal(report.dataset, 'LongMemEval-S cleaned')
 assert.equal(report.questions, 500)
 assert.equal(report.abstentions.n, 30)
 assert.equal(answerable.n, 470)
+assert.ok(report.dates && report.protocol?.endsWith('10 distinct sessions'), 'requires dated distinct session ranks')
 const gaps = {}
 for (const [key, target] of Object.entries({ hit5: 467, all5: 452, hit10: 469 })) {
   const value = answerable[key].after
@@ -20,4 +21,4 @@ for (const [key, target] of Object.entries({ hit5: 467, all5: 452, hit10: 469 })
   gaps[key] = { score, target, gap }
   if (gap > 0) process.exitCode = 1
 }
-console.log(JSON.stringify({ reference: 'Grove, 470 questions, session retrieval, 2026-10-22', gaps }, null, 2))
+console.log(JSON.stringify({ reference: 'Grove, 470 questions, session retrieval, 2026-10-22', protocol: report.protocol, dates: report.dates, gaps }, null, 2))

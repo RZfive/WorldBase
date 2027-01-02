@@ -1,0 +1,111 @@
+{
+  "model": "deepseek/deepseek-v4.1-flash-1214",
+  "hashes": {
+    "151": "d2c6eed118194feb63aac413b44af11c1feaf246567389c25fa54d993e2e4928",
+    "152": "a6bb97bbbdfc7f8005c3405d892d819fd8a41e5f6ddd6058241b106497a12f08"
+  },
+  "base": "e944d9c30968515067a659fc15c297902e8c67781f1a716519f5cdc8e196b9a8",
+  "answers": {
+    "sha256": "adc91137f2408ddcd40bd494f4fa6ab4cd612f2a80319ded865cee0b894cfa4c",
+    "requests": 29,
+    "catalog_checks": [
+      "2027-01-01T19:36:01.000Z",
+      "2027-01-01T20:20:45.000Z"
+    ],
+    "tokens": {
+      "input": 89489,
+      "cached": 0,
+      "output": 1398
+    }
+  },
+  "judgments": {
+    "sha256": "c9647e945e578c7d658bdbd21ca792d9b0cbf51ded8e51d2a0bcc43cb5da6abc",
+    "requests": 26,
+    "catalog_checks": [
+      "2027-01-01T15:43:03.000Z",
+      "2027-01-01T20:01:24.000Z",
+      "2027-01-01T20:21:37.000Z"
+    ],
+    "tokens": {
+      "input": 5211,
+      "cached": 0,
+      "output": 52
+    }
+  },
+  "scores": {
+    "151": {
+      "development": {
+        "changed": 11,
+        "gained": 0,
+        "lost": 1,
+        "before": 10,
+        "after": 9
+      },
+      "retest": {
+        "changed": 2,
+        "gained": 0,
+        "lost": 0,
+        "before": 2,
+        "after": 2
+      },
+      "unknown": {
+        "changed": 1,
+        "gained": 0,
+        "lost": 0,
+        "before": 1,
+        "after": 1
+      },
+      "all": {
+        "changed": 14,
+        "gained": 0,
+        "lost": 1,
+        "before": 13,
+        "after": 12
+      },
+      "automatic": {
+        "changed": 7,
+        "gained": 0,
+        "lost": 0,
+        "before": 6,
+        "after": 6
+      }
+    },
+    "152": {
+      "development": {
+        "changed": 11,
+        "gained": 1,
+        "lost": 1,
+        "before": 10,
+        "after": 10
+      },
+      "retest": {
+        "changed": 0,
+        "gained": 0,
+        "lost": 0,
+        "before": 0,
+        "after": 0
+      },
+      "unknown": {
+        "changed": 1,
+        "gained": 0,
+        "lost": 0,
+        "before": 1,
+        "after": 1
+      },
+      "all": {
+        "changed": 12,
+        "gained": 1,
+        "lost": 1,
+        "before": 11,
+        "after": 11
+      },
+      "automatic": {
+        "changed": 5,
+        "gained": 1,
+        "lost": 0,
+        "before": 4,
+        "after": 5
+      }
+    }
+  }
+}

@@ -1,0 +1,162 @@
+{
+  "format": "mempabench-public-traces-interaction-v1",
+  "model": "deepseek/deepseek-v4.1-flash-1214",
+  "orders": 2,
+  "temperature": 0,
+  "max_tokens": 16,
+  "public_sha256": {
+    "pa-a.tar.gz": "5a5074a307e25660ec04bee1e92e3042b597c4c26cfdb8645b0e8cbe32aa0014",
+    "pa-sessions-a.tar.gz": "a67d367820264b33da430cbef12d0d169ce7801c9a759dfbc01fa751458c1b9a",
+    "pa-b.tar.gz": "d07c4131b7ec8d705b4289af784155c7b73bb19023f3ac13562e29810b28b403",
+    "pa-sessions-b.tar.gz": "c4f72ffc5cd47f1bcdebd7065ff012f756127a7bf36a0884ecf1d1a51f007861",
+    "pa-c.tar.gz": "2e387c8e205cf8cfb3b0af4a4243054169bf251bcb6a571ad3b42dc3ed33495b",
+    "pa-sessions-c.tar.gz": "4ba1bd964e6976e91d0959739b10b087735982d520b2ebbecebb6d2af4b97522",
+    "pa-d.tar.gz": "cfac062c27abec98ca98bbf8aaf9103e237e78dedcf9906078a147b266e66050",
+    "pa-sessions-d.tar.gz": "1868aafe9a1a220460c88ee8039824718e7a3be20091ab65bb3de1df3356aa92"
+  },
+  "replay_sha256": "194a382985ad7a70123f2f0e95e1fbd897a279a5fd09f80b739c82ba46722b0f",
+  "n_questions": 132,
+  "protocol": "Fixed user traces. Supplied context and topic. Forced choice, two option orders. Invalid = miss.",
+  "participants": 4,
+  "sessions": 396,
+  "turns": 1721,
+  "arms": {
+    "none": {
+      "n": 264,
+      "correct": 119,
+      "by_order": [
+        60,
+        59
+      ],
+      "invalid": 0,
+      "both": 45,
+      "by_user": {
+        "a": 28,
+        "b": 32,
+        "c": 25,
+        "d": 34
+      },
+      "before_and_after": {
+        "pairs": 20,
+        "by_order": [
+          5,
+          1
+        ],
+        "correct": 6,
+        "all_orders": 1
+      },
+      "different_contexts": {
+        "pairs": 18,
+        "by_order": [
+          1,
+          2
+        ],
+        "correct": 3,
+        "all_orders": 0
+      },
+      "with_evidence": 0,
+      "quotes": 0
+    },
+    "relevant": {
+      "n": 264,
+      "correct": 149,
+      "by_order": [
+        76,
+        73
+      ],
+      "invalid": 0,
+      "both": 64,
+      "by_user": {
+        "a": 40,
+        "b": 44,
+        "c": 33,
+        "d": 32
+      },
+      "before_and_after": {
+        "pairs": 20,
+        "by_order": [
+          6,
+          4
+        ],
+        "correct": 10,
+        "all_orders": 4
+      },
+      "different_contexts": {
+        "pairs": 18,
+        "by_order": [
+          3,
+          2
+        ],
+        "correct": 5,
+        "all_orders": 2
+      },
+      "with_evidence": 132,
+      "quotes": 1056
+    },
+    "feedback": {
+      "n": 264,
+      "correct": 143,
+      "by_order": [
+        69,
+        74
+      ],
+      "invalid": 0,
+      "both": 60,
+      "by_user": {
+        "a": 38,
+        "b": 43,
+        "c": 27,
+        "d": 35
+      },
+      "before_and_after": {
+        "pairs": 20,
+        "by_order": [
+          6,
+          3
+        ],
+        "correct": 9,
+        "all_orders": 2
+      },
+      "different_contexts": {
+        "pairs": 18,
+        "by_order": [
+          4,
+          2
+        ],
+        "correct": 6,
+        "all_orders": 2
+      },
+      "with_evidence": 121,
+      "quotes": 511
+    }
+  },
+  "feedback_vs": {
+    "none": {
+      "gained": 47,
+      "lost": 23
+    },
+    "relevant": {
+      "gained": 23,
+      "lost": 29
+    }
+  },
+  "requests": 770,
+  "reused": 22,
+  "catalog_checks": [
+    "2027-01-01T21:53:09.000Z"
+  ],
+  "tokens": {
+    "input": 379374,
+    "output": 1531,
+    "cached": 6400
+  },
+  "key_coverage": {
+    "no_memory_plan": 132,
+    "simple_rag_keys": 132,
+    "no_memory_keys": 131,
+    "missing_no_memory": [
+      "c/fin_13"
+    ]
+  },
+  "predictions_sha256": "e72e9c0557fde2bca3d195c4a4e0581f353a8e8e7f10376a65ebd9dd9c59b5ef"
+}

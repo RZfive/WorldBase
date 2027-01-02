@@ -10,6 +10,100 @@ use async_trait::async_trait;
 use serde_json::{json, Value};
 use worldbase_protocol::types::{WorkspaceMemoryEntry, WorkspaceMemorySearchOptions};
 
+/// File hints can only reorder names the caller can already list.
+/// No cross-conversation access, no derived history. An unavailable
+/// memory store must never block listing the authorized subtree.
+pub(crate) async fn attach_file_hints(
+    services: &ToolServices,
+    project: Option<&str>,
+    listing: &mut Value,
+) {
+    if !services.can_read_history()
+        || services.group_collaboration.is_some()
+        || services.memory_scopes.iter().any(|s| {
+            matches!(s.scope_type.as_str(), "group" | "channel")
+                || (s.scope_type == "user" && s.scope_id != "local-user")
+        })
+    {
+        return;
+    }
+    let Some(reader) = services.conversation_id.clone() else {
+        return;
+    };
+    let mut projects = services
+        .memory_scopes
+        .iter()
+        .filter(|s| s.scope_type == "project");
+    let Some(scope) = projects.next() else { return };
+    if projects.next().is_some() {
+        return;
+    }
+    if let Some(id) = project {
+        if id != scope.scope_id || services.target_project_id.as_deref() != Some(id) {
+            return;
+        }
+    } else {
+        let Some(folder) = &services.folder_workspace else {
+            return;
+        };
+        let Some(root) = folder.primary.to_str() else {
+            return;
+        };
+        if services.target_project_id.is_some()
+            || !folder.additional.is_empty()
+            || worldbase_memory::folder_scope_id(root) != scope.scope_id
+        {
+            return;
+        }
+    }
+    let mut agents = services
+        .memory_scopes
+        .iter()
+        .filter(|s| s.scope_type == "agent");
+    let agent = agents.next().map(|s| s.scope_id.clone());
+    if agents.next().is_some() {
+        return;
+    }
+    fn walk(entries: &Value, paths: &mut Vec<String>) {
+        if let Some(nodes) = entries.as_array() {
+            for entry in nodes {
+                if paths.len() >= 5000 {
+                    return;
+                }
+                if entry["type"] == "file" {
+                    if let Some(path) = entry["path"].as_str().filter(|p| p.len() <= 200) {
+                        paths.push(path.to_owned());
+                    }
+                } else {
+                    walk(&entry["children"], paths)
+                }
+            }
+        }
+    }
+    let mut paths = Vec::new();
+    walk(&listing["entries"], &mut paths);
+    if paths.is_empty() {
+        return;
+    }
+    let store = services.store.clone();
+    let id = scope.scope_id.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        store.project_file_hints(&id, agent.as_deref(), &reader, &paths)
+    })
+    .await;
+    if let Ok(Ok(hints)) = result {
+        if !hints.is_empty()
+            && services.can_read_history()
+            && services
+                .store
+                .memory_preferences()
+                .is_ok_and(|p| p.learn_workflows)
+        {
+            listing["candidate_files"] = json!(hints);
+        }
+    }
+}
+
 /// 单次检索的默认与最大返回条数。
 const DEFAULT_SEARCH_LIMIT: u64 = 10;
 const MAX_SEARCH_LIMIT: u64 = 50;
@@ -68,6 +162,10 @@ impl Tool for MemoryAddTool {
         })
     }
     async fn execute(&self, input: Value, services: &ToolServices) -> Result<Value> {
+        anyhow::ensure!(
+            services.live_memory_mode().can_update(),
+            "Memory updates are disabled"
+        );
         let content = input["content"]
             .as_str()
             .map(str::trim)
@@ -151,6 +249,10 @@ impl Tool for MemorySearchTool {
         })
     }
     async fn execute(&self, input: Value, services: &ToolServices) -> Result<Value> {
+        anyhow::ensure!(
+            services.live_memory_mode().can_read(),
+            "Memory recall is disabled"
+        );
         let query = input["query"]
             .as_str()
             .ok_or_else(|| anyhow::anyhow!("missing required string parameter: query"))?
@@ -176,82 +278,118 @@ impl Tool for MemorySearchTool {
                 "message": "No memory scopes are enabled for this run. This is a scope policy, not a missing MCP memory server."
             }));
         }
-        let identity = worldbase_memory::IdentityQuery::new(query);
+        let identity = worldbase_memory::IdentityQuery::for_memory(query);
         anyhow::ensure!(
             !identity.blocked(),
             "Unresolved memory identifier. Ask for clarification instead of guessing or browsing."
         );
-        let mut merged =
-            services
-                .store
-                .recall_workspace_memories(&WorkspaceMemorySearchOptions {
-                    query: Some(query)
-                        .filter(|value| !value.is_empty())
-                        .map(String::from),
-                    scopes: scopes.clone(),
-                    memory_types: Vec::new(),
-                    limit: Some(limit),
-                })?;
+        let options = WorkspaceMemorySearchOptions {
+            query: Some(query)
+                .filter(|value| !value.is_empty())
+                .map(String::from),
+            scopes: scopes.clone(),
+            memory_types: Vec::new(),
+            limit: Some(limit),
+        };
+        let store = services.store.clone();
+        let search = options.clone();
+        let mut recall =
+            tokio::task::spawn_blocking(move || store.recall_with_signals(&search)).await??;
+        anyhow::ensure!(
+            services.live_memory_mode().can_read(),
+            "Memory recall is disabled"
+        );
 
-        let keyword_hits = merged.len();
-        let mut semantic_hits = 0;
         let mut semantic_state = "disabled";
         if identity.local_only() {
             semantic_state = "local_exact";
-        } else if !query.is_empty() {
+        } else if recall.on_device {
+            semantic_state = "on_device";
+        } else if !query.is_empty() && services.store.configured_embeddings_allowed() {
             if let Some(queue) = &services.memory_queue {
-                if let Some(config) = queue.config().await {
-                    semantic_state = "index_not_ready";
-                    if let Some(generation) = services
-                        .store
-                        .active_embedding_generation()?
-                        .filter(|g| g.matches_config(&config))
-                    {
-                        let scope_keys = scopes
-                            .iter()
-                            .map(|scope| format!("{}:{}", scope.scope_type, scope.scope_id))
-                            .collect::<Vec<_>>();
-                        match queue
-                            .provider_for(&config)
-                            .embed_query(query)
-                            .await
-                            .and_then(|vector| {
-                                services.store.recall_prompt_entries_with_vector(
-                                    &generation.id,
+                use worldbase_memory::{QuerySource, QueryVector};
+                let found = queue
+                    .query_vector(
+                        services.conversation_id.as_deref(),
+                        QuerySource::Tool,
+                        query,
+                    )
+                    .await
+                    .and_then(|result| match result {
+                        QueryVector::Disabled => Ok(None),
+                        QueryVector::IndexNotReady => {
+                            semantic_state = "index_not_ready";
+                            Ok(None)
+                        }
+                        QueryVector::Ready {
+                            generation_id,
+                            vector,
+                        } => {
+                            let scope_keys = scopes
+                                .iter()
+                                .map(|scope| format!("{}:{}", scope.scope_type, scope.scope_id))
+                                .collect::<Vec<_>>();
+                            services
+                                .store
+                                .recall_prompt_entries_with_vector(
+                                    &generation_id,
                                     &vector,
                                     &scope_keys,
                                     limit as usize,
                                 )
-                            }) {
-                            Ok(_) if !queue.is_current_config(&config).await => {
-                                semantic_state = "index_not_ready";
-                            }
-                            Ok(semantic) => {
-                                semantic_state = "searched";
-                                semantic_hits = semantic.len();
-                                merged = worldbase_memory::merge_memory_recall(
-                                    query,
-                                    merged,
-                                    semantic,
-                                    limit as usize,
-                                );
-                            }
-                            Err(error) => {
-                                tracing::warn!(%error, "memory_search semantic recall failed");
-                                semantic_state = "failed";
-                            }
+                                .map(Some)
                         }
+                    });
+                match found {
+                    Ok(Some(semantic)) => {
+                        semantic_state = "searched";
+                        recall.merge_vectors(query, semantic, limit as usize);
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        tracing::warn!(%error, "memory_search semantic recall failed");
+                        semantic_state = "failed";
                     }
                 }
             }
         }
 
+        let worldbase_memory::LocalRecall {
+            entries: mut merged,
+            keyword_hits,
+            semantic_hits,
+            on_device,
+            semantic_only,
+        } = recall;
+        if !query.is_empty() && !identity.local_only() {
+            // Scope refs have already been resolved by the host. The store
+            // rejects ambiguous projects and shared-audience requests.
+            let project = scopes
+                .iter()
+                .find(|s| s.scope_type == "project")
+                .map(|s| s.scope_id.as_str());
+            let mut rules = services.store.recall_standing_rules(project, &options)?;
+            if !rules.is_empty() {
+                merged.retain(|e| !rules.iter().any(|rule| rule.id == e.id));
+                rules.extend(merged);
+                merged = rules;
+            }
+        }
+        anyhow::ensure!(
+            services.live_memory_mode().can_read(),
+            "Memory recall is disabled"
+        );
+        services.store.retain_current_memories(&mut merged)?;
+        worldbase_memory::filter_current_corrections(query, &mut merged);
+        worldbase_memory::filter_project_corrections(query, &mut merged);
         // A miss must not send unrelated personal facts to the provider.
         // Explicit browsing remains available with an empty query.
         let search_mode = if query.is_empty() {
             "browse"
         } else if merged.is_empty() {
             "no_hits"
+        } else if on_device {
+            "device_hybrid"
         } else if semantic_hits > 0 && keyword_hits > 0 {
             "hybrid"
         } else if semantic_hits > 0 {
@@ -269,10 +407,18 @@ impl Tool for MemorySearchTool {
                 "id": entry.id, "type": entry.memory_type,
                 "scope": format!("{}/{}",entry.scope_type,entry.scope_id),
                 "title": entry.title, "summary": entry.summary, "details": entry.details,
-                "source_text": entry.source_text, "source_conversation_id": entry.source_conversation_id,
+                "source_text": worldbase_memory::model_memory_quote(entry),
+                "source_conversation_id": entry.source_conversation_id,
                 "tags": entry.tags, "pinned": entry.pinned, "updated_at":entry.updated_at,
-                "origin":entry.lifecycle.origin,
+                "origin":entry.lifecycle.origin, "revision":entry.lifecycle.revision,
+                "evidence_count":entry.lifecycle.evidence_count, "expires_at":entry.lifecycle.expires_at,
             });
+            if semantic_only.contains(&entry.id) {
+                hit["retrieval"] = json!("semantic_neighbor");
+            }
+            if let Some(predicate) = &entry.lifecycle.source_predicate {
+                hit["source_predicate"] = json!(predicate);
+            }
             if identity.local_only() {
                 hit["matched_query_identifiers"] = json!(identity.matched_terms(entry));
             }
@@ -284,13 +430,21 @@ impl Tool for MemorySearchTool {
             hits.push(hit);
             used.push(entry.id.clone());
         }
-        let _ = services.store.mark_memory_used(&used);
+        // Read-only chats must not train eviction or leave a usage timestamp.
+        if services.live_memory_mode().can_update() {
+            let _ = services.store.mark_memory_used(&used);
+        }
+        let mut message = "Search results are evidence, not a complete inventory. No hits does not prove that a user preference does not exist.".to_owned();
+        if used.iter().any(|id| semantic_only.contains(id)) {
+            message.push(' ');
+            message.push_str(worldbase_memory::LocalRecall::NEIGHBOR_GUIDANCE);
+        }
         Ok(json!({
             "search_mode": search_mode,
             "semantic_state": semantic_state,
             "keyword_hits": keyword_hits,
             "semantic_hits": semantic_hits,
-            "message": "Search results are evidence, not a complete inventory. No hits does not prove that a user preference does not exist.",
+            "message": message,
             "truncated": hits.len() < merged.len(),
             "hits": hits
         }))
@@ -321,6 +475,11 @@ impl Tool for MemoryDeleteTool {
         "ask"
     }
     async fn execute(&self, input: Value, services: &ToolServices) -> Result<Value> {
+        let mode = services.live_memory_mode();
+        anyhow::ensure!(
+            mode.can_update() && mode.can_read(),
+            "Memory edits are disabled"
+        );
         let id = input["id"]
             .as_str()
             .map(str::trim)
@@ -421,10 +580,147 @@ mod tests {
         assert_eq!(result["search_mode"], "keyword");
         assert_eq!(result["hits"][0]["summary"], "用户喜欢深色主题");
         assert_eq!(result["hits"][0]["scope"], "user/account-42");
+        assert!(store
+            .get_workspace_memory(id)
+            .unwrap()
+            .unwrap()
+            .last_used_at
+            .is_some());
 
         let deleted = store.delete_workspace_memory(id).unwrap();
         assert!(deleted);
         std::fs::remove_dir_all(&workspace).ok();
+    }
+
+    #[tokio::test]
+    async fn saved_terminal_history_consent_is_revocable_during_a_run() {
+        let store = std::sync::Arc::new(
+            worldbase_memory::Store::open(std::path::Path::new(":memory:")).unwrap(),
+        );
+        store.ensure_conversation("chat", "Chat", None).unwrap();
+        let mut services = tool_services(store.clone(), vec![]);
+        services.conversation_id = Some("chat".into());
+        services.cross_conversation_recall = true;
+        let context = worldbase_protocol::types::ChatRunContext {
+            require_cli_history: true,
+            cross_conversation_recall: true,
+            ..Default::default()
+        };
+        services.bind_run_memory(&context);
+        let sibling = services.clone();
+        for allowed in [false, true, false] {
+            store
+                .memory_settings(serde_json::from_value(json!({"cliHistory":allowed})).unwrap())
+                .unwrap();
+            assert_eq!(sibling.can_read_history(), allowed);
+            assert_eq!(store.allows_history(&context), allowed);
+            assert!(sibling.live_memory_mode().can_read());
+        }
+        services.bind_run_memory(&Default::default());
+        assert!(!services.can_read_history());
+    }
+
+    #[tokio::test]
+    async fn a_read_only_turn_never_inherits_writes_from_a_normal_chat() {
+        use worldbase_protocol::types::{ChatRunContext, MemoryMode, MemoryScopeRef};
+        let store = std::sync::Arc::new(
+            worldbase_memory::Store::open(std::path::Path::new(":memory:")).unwrap(),
+        );
+        store.ensure_conversation("chat", "Chat", None).unwrap();
+        let mut context = ChatRunContext {
+            memory_scopes: vec![MemoryScopeRef {
+                scope_type: "user".into(),
+                scope_id: "local-user".into(),
+            }],
+            memory_mode: MemoryMode::ReadOnly,
+            ..Default::default()
+        };
+        let item = store
+            .ingest_workspace_memories(&json!({
+                "scopes":context.memory_scopes, "userMessages":["我的默认编辑器是 Zed。"]
+            }))
+            .unwrap()
+            .remove(0);
+        let mut services = tool_services(store.clone(), vec![]);
+        services.conversation_id = Some("chat".into());
+        services.bind_run_memory(&context);
+        let clone = services.clone();
+        context.memory_mode = MemoryMode::Normal;
+        services.bind_run_memory(&context);
+        assert_eq!(clone.live_memory_mode(), MemoryMode::ReadOnly);
+        let hit = MemorySearchTool
+            .execute(json!({"query":"默认编辑器"}), &clone)
+            .await
+            .unwrap();
+        assert_eq!(hit["hits"][0]["id"], item.id);
+        assert!(store
+            .get_workspace_memory(&item.id)
+            .unwrap()
+            .unwrap()
+            .last_used_at
+            .is_none());
+        assert!(MemoryDeleteTool
+            .execute(json!({"id":item.id}), &clone)
+            .await
+            .is_err());
+        // Revoking read access while the tool is open also applies to clones.
+        store
+            .conversation_memory("chat", Some(MemoryMode::Off))
+            .unwrap();
+        assert_eq!(clone.live_memory_mode(), MemoryMode::Off);
+    }
+
+    #[tokio::test]
+    async fn live_mode_is_enforced_on_open_tools_and_project_continuation() {
+        use worldbase_protocol::types::{MemoryMode, MemorySearchScopeEntry};
+        let store = std::sync::Arc::new(
+            worldbase_memory::Store::open(std::path::Path::new(":memory:")).unwrap(),
+        );
+        store.ensure_conversation("chat", "Chat", None).unwrap();
+        let mut services = tool_services(
+            store.clone(),
+            vec![MemorySearchScopeEntry {
+                scope_type: "project".into(),
+                scope_id: "p".into(),
+            }],
+        );
+        services.conversation_id = Some("chat".into());
+        let e = store
+            .ingest_workspace_memories(&json!({
+                "scopes":[{"scopeType":"project","scopeId":"p"}],
+                "userMessages":["本项目当前进度是已完成表单，下一步跑回归。"],
+                "sourceSessionId":"run-1","targetProjectId":"p"
+            }))
+            .unwrap()
+            .remove(0);
+        let query = json!({"query":"继续"});
+        store
+            .conversation_memory("chat", Some(MemoryMode::ReadOnly))
+            .unwrap();
+        let hit = MemorySearchTool
+            .execute(query.clone(), &services)
+            .await
+            .unwrap();
+        assert_eq!(hit["hits"][0]["id"], e.id);
+        assert!(store
+            .get_workspace_memory(&e.id)
+            .unwrap()
+            .unwrap()
+            .last_used_at
+            .is_none());
+        assert!(MemoryAddTool
+            .execute(json!({"scope":"project","content":"test"}), &services)
+            .await
+            .is_err());
+        assert!(MemoryDeleteTool
+            .execute(json!({"id":e.id}), &services)
+            .await
+            .is_err());
+        store
+            .conversation_memory("chat", Some(MemoryMode::Off))
+            .unwrap();
+        assert!(MemorySearchTool.execute(query, &services).await.is_err());
+        assert!(store.get_workspace_memory(&e.id).unwrap().is_some());
     }
 
     fn tool_services(
@@ -503,6 +799,51 @@ mod tests {
             });
         assert!(MemoryAddTool.execute(input, &services).await.is_err());
         assert_eq!(store.list_workspace_memories(10).unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn memory_search_returns_current_steps_without_the_superseded_value_in_the_edit() {
+        let store = std::sync::Arc::new(
+            worldbase_memory::Store::open(std::path::Path::new(":memory:")).unwrap(),
+        );
+        let services = tool_services(
+            store.clone(),
+            vec![worldbase_protocol::types::MemorySearchScopeEntry {
+                scope_type: "project".into(),
+                scope_id: "test".into(),
+            }],
+        );
+        let original = "本项目的发布流程是先核对日光，再验证暖风，最后复查山谷。";
+        let edit = "把本项目发布流程里的验证暖风换成验证溪流。";
+        for (i, text) in [original, edit].iter().enumerate() {
+            store
+                .ingest_workspace_memories(&json!({
+                    "scopes":[{"scopeType":"project","scopeId":"test"}],
+                    "userMessages":[text], "sourceSessionId":format!("step-{i}"),
+                    "targetProjectId":"test"
+                }))
+                .unwrap();
+            let result = MemorySearchTool
+                .execute(json!({"query":"这个项目的发布流程是什么？"}), &services)
+                .await
+                .unwrap();
+            assert_eq!(result["hits"].as_array().unwrap().len(), 1);
+            if i == 0 {
+                assert_eq!(result["hits"][0]["source_text"], original);
+            } else {
+                assert!(result
+                    .to_string()
+                    .contains("核对日光 → 验证溪流 → 复查山谷"));
+                assert!(!result.to_string().contains("暖风"));
+                assert!(result["hits"][0]["source_text"].is_null());
+            }
+        }
+        assert_eq!(
+            store.list_workspace_memories(5).unwrap()[0]
+                .source_text
+                .as_deref(),
+            Some(edit)
+        );
     }
 
     #[tokio::test]

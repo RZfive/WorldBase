@@ -1,0 +1,17 @@
+{
+  "build": "36b794fd15b2a4201d0ee439b1e12c3009d0cf292150b594b6bc48cc29521bdc",
+  "limit": 8,
+  "matching": 56,
+  "matching_nonempty": 56,
+  "model_calls": 0,
+  "n": 56,
+  "panel": "history",
+  "protocol": "940c21249ea749d68a4c8929fdb60fcbffb4207117d6ec8aedcc88768a0efe68",
+  "sample": "42d28e90f58dae70c8b9aaad8e87f3e9cab04d2f914db5f9121912265ff87f46",
+  "strategy": "sessions",
+  "trace": "2ea878846021d362f4f87fc76366116009cbcfbb3c6dbab0be7400d16773d5de",
+  "with_sessions": {
+    "cli": 56,
+    "desktop": 56
+  }
+}

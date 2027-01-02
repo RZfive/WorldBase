@@ -1,0 +1,35 @@
+{
+  "datasets": {
+    "funes": {
+      "bytes": 374125,
+      "directory": "funes-memory",
+      "sha256": "998fe459ca8278832f271d8d34d6329b245b2bd93faf6e9b81f6c3e0d03a6616"
+    },
+    "pi": {
+      "bytes": 142026,
+      "directory": "thomasmustier-pi-sessions",
+      "sha256": "ddbc0e5c357bfd72ef8d596f839dfc7f74d1ce4a8c616c1589ddb3d6ff62db17"
+    },
+    "share-en": {
+      "bytes": 53819,
+      "directory": "sharegpt-en",
+      "sha256": "dd7945bd5529c0053e0c3b5d56ac7979674f3ada9dadcb33e35d8b5db4c1b2a5"
+    },
+    "share-zh": {
+      "bytes": 57979,
+      "directory": "sharegpt-zh",
+      "sha256": "6d905ff7834933a34f5724617c5cf053a2cfef8b92afe26c666b2ecd91341e0e"
+    },
+    "swe-pt": {
+      "bytes": 50037,
+      "directory": "swe-chat-pt",
+      "sha256": "c093665314e3eb460b4081197db8dfd8bfc3436710a4b87f2d5c1797dc33c432"
+    },
+    "swe-zh": {
+      "bytes": 139731,
+      "directory": "swe-chat-zh",
+      "sha256": "57d5ad5fa9b26b042067f7828f89a941fe71b7b4fccb1e0f6412eb8445e4f68c"
+    }
+  },
+  "revision": "e0750c5650cb09e09314188a6a5e273eaf34e667"
+}

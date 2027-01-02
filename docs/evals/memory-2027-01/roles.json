@@ -1,0 +1,53 @@
+{
+  "all_db_checks": 20,
+  "build_sha256": "47def66b6ec1df931d1108e9400062f856e75bafae2743d318c1eb504fcfd373",
+  "by_context": {
+    "desktop": {
+      "conflict": 0,
+      "correct": 3,
+      "exact": 3,
+      "exposed": 3,
+      "foreign_or_stale": 0,
+      "n": 3
+    },
+    "draft": {
+      "conflict": 0,
+      "correct": 8,
+      "exact": 8,
+      "exposed": 8,
+      "foreign_or_stale": 0,
+      "n": 8
+    },
+    "review": {
+      "conflict": 0,
+      "correct": 3,
+      "exact": 3,
+      "exposed": 3,
+      "foreign_or_stale": 0,
+      "n": 3
+    }
+  },
+  "model": "deepseek/deepseek-v4.1-flash-1214",
+  "provider": {
+    "catalog_checks": [
+      "2027-01-01T12:46:51.000Z"
+    ],
+    "served": [
+      "deepseek-v4.1-flash"
+    ],
+    "tokens": {
+      "cached": 83456,
+      "input": 375789,
+      "output": 148
+    },
+    "verified_turns": 20
+  },
+  "redaction": true,
+  "run_sha256": "11ba8018ca61e51e534e4b03bebcf5c5fcd151c8738469e9249cb95932932fd3",
+  "script": "ffa549efb9b248702897e134b99390998260edb4dafe5bdd72fcc1a13bfeb002",
+  "search_mode": "lexical",
+  "visible_receipts": 6,
+  "write_checks": 6,
+  "writes": 6,
+  "wrong": []
+}

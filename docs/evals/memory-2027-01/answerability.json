@@ -1,0 +1,74 @@
+{
+  "dataset": "LongMemEval-S",
+  "metric": "answerability decision, not QA",
+  "model": "https://huggingface.co/mlx-community/Qwen3.5-9B-4bit/resolve/8b2b98c00a6b4d291155e4890773ca8f769aee53",
+  "evidence_tokens": 2048,
+  "n": 60,
+  "answerable": 30,
+  "abstention": 30,
+  "same_id_pairs": 29,
+  "same_type_substitute": 1,
+  "correct": {
+    "none": {
+      "answerable": 0,
+      "abstentions": 30
+    },
+    "keywords": {
+      "answerable": 10,
+      "abstentions": 30
+    },
+    "device": {
+      "answerable": 12,
+      "abstentions": 30
+    }
+  },
+  "device_vs": {
+    "none": {
+      "before": 0.5,
+      "after": 0.7,
+      "increased": 12,
+      "decreased": 0,
+      "delta_pp": 20.0,
+      "paired_group_bootstrap_95_pp": [
+        11.67,
+        28.33
+      ]
+    },
+    "keywords": {
+      "before": 0.666667,
+      "after": 0.7,
+      "increased": 3,
+      "decreased": 1,
+      "delta_pp": 3.33,
+      "paired_group_bootstrap_95_pp": [
+        -3.33,
+        10.0
+      ]
+    }
+  },
+  "source_sha256": {
+    "keywords": "a8fe5bb6379f2a4776bd303b3756a7864434abe3030455ef99619564f6a57c36",
+    "device": "6ac56f9b6ef8e83fb14eaad58b2569a564aa02f7502fde94a8ebc6bf3c088d48"
+  },
+  "predictions_sha256": "8d9ee2cf75a4505a2d1e178cc7c6d87183d9d8322be3afaabe467e4ceb6c943a",
+  "positive_evidence": {
+    "keywords": {
+      "questions": 30,
+      "all_gold_sessions": 28,
+      "with_annotated_messages": 30,
+      "any_annotated_id": 30,
+      "all_annotated_ids": 23,
+      "all_annotated_text": 23,
+      "refused_with_all_text": 13
+    },
+    "device": {
+      "questions": 30,
+      "all_gold_sessions": 30,
+      "with_annotated_messages": 30,
+      "any_annotated_id": 30,
+      "all_annotated_ids": 27,
+      "all_annotated_text": 27,
+      "refused_with_all_text": 15
+    }
+  }
+}

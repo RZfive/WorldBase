@@ -6,8 +6,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:worldbase_mobile/core/harness_client.dart';
 import 'package:worldbase_mobile/core/ios_ui.dart';
+import 'package:worldbase_mobile/features/chat/chat_options.dart';
 import 'package:worldbase_mobile/features/settings/agent_memory_access.dart';
+import 'package:worldbase_mobile/features/settings/memory_controls.dart';
 import 'package:worldbase_mobile/features/settings/memory_entry.dart';
+import 'package:worldbase_mobile/features/settings/memory_reflections.dart';
 import 'package:worldbase_mobile/features/settings/memory_workspace.dart';
 
 const _original = '以后请帮我用中文回复。';
@@ -58,6 +61,62 @@ class _Client implements HarnessClient {
   bool offline = false;
   int compactions = 0;
   Map<String, dynamic> index = {'state': 'disabled'};
+  List<MemoryInsight> insights = const [];
+  final modes = <String, String>{};
+  @override
+  Future<Map<String, dynamic>?> conversationMemoryReview(String id) async => {
+    'useMemory': true,
+    'updateMemory': true,
+    if (id == 'one')
+      'provided': {'user': 2, 'agent': 0, 'project': 1, 'inferred': 1},
+    'recent': [
+      if (id == 'one')
+        {
+          'summary': '发布前由负责人验收',
+          'revision': 2,
+          'category': 'workflow',
+          'scopeType': 'agent',
+        },
+    ],
+  };
+  @override
+  Future<String> conversationMemory(String id, {String? mode}) async {
+    if (mode != null) modes[id] = mode;
+    return modes[id] ?? 'normal';
+  }
+
+  final preferences = <String, dynamic>{
+    'useMemory': true,
+    'updateMemory': true,
+    'learnWorkflows': true,
+    'portableStyle': false,
+    'searchMode': 'configured',
+    'device': {
+      'phase': 'missing',
+      'totalBytes': 358749994,
+      'repository': 'minishlab/blink-multilingual-64M',
+    },
+  };
+  @override
+  Future<Map<String, dynamic>> memoryPreferences([
+    Map<String, dynamic> patch = const {},
+  ]) async {
+    if (patch.containsKey('dismissReflection')) {
+      (preferences['reflections'] as List).removeWhere(
+        (item) => item['id'] == patch['dismissReflection'],
+      );
+    }
+    if (patch['clearReflections'] == true) preferences['reflections'] = [];
+    preferences.addAll(patch);
+    return Map.of(preferences);
+  }
+
+  @override
+  Future<MemoryLibrary> memoryLibrary({String? query, int limit = 200}) async =>
+      MemoryLibrary(
+        await listWorkspaceMemories(query: query, limit: limit),
+        insights: query == null ? insights : const [],
+      );
 
   @override
   Future<List<WorkspaceMemoryEntry>> listWorkspaceMemories({
@@ -131,6 +190,18 @@ class _Client implements HarnessClient {
 }
 
 void main() {
+  test('Memory status distinguishes learning only, paused and read only', () {
+    String? status(bool read, bool write) => memoryMethodLabel({
+      'useMemory': read,
+      'updateMemory': write,
+      'searchMode': 'lexical',
+    });
+    expect(status(false, false), '记忆已暂停');
+    expect(status(false, true), '仅更新，不读取');
+    expect(status(true, false), '只读，不自动更新');
+    expect(status(true, true), '关键词检索');
+  });
+
   final search = find.byType(CupertinoSearchTextField);
   final fields = find.descendant(
     of: find.byType(MemoryEditor),
@@ -172,6 +243,368 @@ void main() {
     await tester.tap(target);
     await tester.pumpAndSettle();
   }
+
+  test('a profile cannot link missing or differently scoped records', () {
+    final data = {
+      'category': 'communication',
+      'basis': 'stated',
+      'entryIds': ['pref'],
+      'scopeType': 'user',
+      'scopeId': 'local-user',
+      'summary': '回复习惯',
+    };
+    expect(MemoryInsight.parse(data, {'pref': _preference}), isNotNull);
+    expect(MemoryInsight.parse(data, {}), isNull);
+    expect(
+      MemoryInsight.parse({...data, 'scopeId': 'other'}, {'pref': _preference}),
+      isNull,
+    );
+    expect(
+      MemoryInsight.parse(
+        {
+          ...data,
+          'entryIds': ['pref', 'missing'],
+        },
+        {'pref': _preference},
+      ),
+      isNull,
+    );
+  });
+
+  testWidgets(
+    'overview uses supporting facts and leaves original text privacy gated',
+    (tester) async {
+      final client = _Client();
+      client.insights = [
+        MemoryInsight('communication', 'stated', '优先使用中文', [_preference]),
+      ];
+      await show(tester, client, size: const Size(320, 620), dark: true);
+      expect(find.text('当前记忆'), findsOneWidget);
+      await tap(tester, '优先使用中文');
+      expect(find.text(_original), findsNothing);
+      await tap(tester, '详情');
+      expect(find.text('查看原文'), findsOneWidget);
+      expect(find.text(_original), findsNothing);
+      await tap(tester, '查看原文');
+      expect(find.text(_original), findsOneWidget);
+    },
+  );
+
+  testWidgets('a single workflow shows one summary and its current revision', (
+    tester,
+  ) async {
+    final client = _Client();
+    const flow = WorkspaceMemoryEntry(
+      id: 'flow',
+      scopeType: 'project',
+      scopeId: 'demo',
+      memoryType: 'step',
+      title: '发布流程',
+      summary: '先检查，再验收',
+      origin: 'automatic',
+      tags: ['workflow-edit'],
+      sourceText: '把打包改成验收',
+      revision: 3,
+      updatedAt: '2026-12-24T00:00:00Z',
+    );
+    client.rows.add(flow);
+    client.insights = [
+      const MemoryInsight('workflow', 'stated', '先检查，再验收', [flow]),
+    ];
+    await show(tester, client, size: const Size(320, 640), scale: 1.32);
+    expect(find.text('已记录 1 次 · 1 条记录'), findsNothing);
+    expect(find.textContaining('第 3 版'), findsOneWidget);
+    await tap(tester, '先检查，再验收');
+    expect(find.text('先检查，再验收'), findsOneWidget);
+    expect(find.text('把打包改成验收'), findsNothing);
+    await tap(tester, '详情');
+    expect(find.text('查看最近一次修改的原话'), findsOneWidget);
+    expect(find.text('把打包改成验收'), findsNothing);
+  });
+
+  testWidgets(
+    'a grouped fact keeps distinct evidence and a single record count',
+    (tester) async {
+      const tea = WorkspaceMemoryEntry(
+        id: 't',
+        title: '红茶',
+        summary: '用户喜欢红茶',
+        origin: 'automatic',
+      );
+      const coffee = WorkspaceMemoryEntry(
+        id: 'c',
+        title: '咖啡',
+        summary: '用户喜欢咖啡',
+        origin: 'automatic',
+      );
+      final client = _Client();
+      client.rows.addAll([tea, coffee]);
+      client.insights = [
+        const MemoryInsight('interests', 'stated', '用户喜欢红茶、咖啡', [tea, coffee]),
+      ];
+      await show(tester, client, dark: true);
+      expect(find.text('归纳自 2 条记录'), findsOneWidget);
+      await tap(tester, '用户喜欢红茶、咖啡');
+      expect(find.text('用户喜欢咖啡'), findsOneWidget);
+      expect(find.text('用户喜欢红茶'), findsOneWidget);
+      expect(find.text('详情'), findsNWidgets(2));
+    },
+  );
+
+  test('engineering feedback is labelled without copying task contents', () {
+    for (final task in {
+      'implement': '功能开发',
+      'refactor': '重构',
+      'optimize': '性能优化',
+    }.entries) {
+      final rows = MemoryReflection.read({
+        'reflections': [
+          {
+            'id': 'a' * 64,
+            'task': task.key,
+            'axis': 'followUp',
+            'choice': {'action': 'realUse'},
+            'project': 'hidden-label',
+            'corrections': 0,
+            'owner': '',
+            'component': '',
+            'observations': 3,
+            'support': 3,
+            'ready': true,
+          },
+        ],
+      }, {});
+      expect(rows.single.context, contains(task.value));
+      expect(rows.single.context, isNot(contains('hidden-label')));
+      expect(rows.single.title, contains('真实工程'));
+    }
+  });
+
+  testWidgets('different presentation habits by subject fit a narrow screen', (
+    tester,
+  ) async {
+    final client = _Client();
+    client.preferences['reflections'] = [
+      {
+        'id': 'e' * 64,
+        'task': 'handoff',
+        'component': '',
+        'project': '',
+        'owner': '',
+        'axis': 'followUp',
+        'choice': {'action': 'risk'},
+        'support': 3,
+        'observations': 3,
+        'corrections': 0,
+        'ready': true,
+      },
+      {
+        'id': 'd' * 64,
+        'task': 'review',
+        'component': '',
+        'audience': '技术团队',
+        'project': 'folder-private',
+        'owner': '',
+        'axis': 'depth',
+        'choice': {'action': 'concise'},
+        'support': 4,
+        'corrections': 0,
+        'observations': 7,
+        'ready': true,
+        'alternative': {
+          'choice': {'action': 'detailed'},
+          'support': 3,
+        },
+      },
+    ];
+    await show(tester, client, size: const Size(320, 640), scale: 1.32);
+    await tap(tester, '近期任务的经验推断');
+    expect(find.textContaining('保留重点，减少铺垫 · 4 次'), findsOneWidget);
+    expect(find.textContaining('具体说明理由和限制 · 3 次'), findsOneWidget);
+    expect(find.textContaining('面向技术团队'), findsOneWidget);
+    expect(find.textContaining('说明主要风险或局限'), findsOneWidget);
+    expect(find.textContaining('从追问中归纳'), findsOneWidget);
+    expect(find.textContaining('folder-private'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+    'inspect and withdraw scoped lessons without disturbing explicit cards',
+    (tester) async {
+      final client = _Client();
+      final items = [
+        for (final id in ['a', 'b'])
+          {
+            'id': id * 64,
+            'task': id == 'a' ? 'repair' : 'compare',
+            'axis': id == 'a' ? 'recovery' : 'tradeoff',
+            'choice': {'action': id == 'a' ? 'reproduce' : 'uncertain'},
+            'project': 'folder-secret',
+            'owner': '',
+            'component': id == 'a' ? 'Rust' : '交互请求',
+            'ready': id == 'a',
+            'observations': 2,
+            'support': 2,
+            'corrections': 0,
+            'checkLabel': 'cargo test',
+          },
+      ];
+      client.preferences['reflections'] = items;
+      await show(
+        tester,
+        client,
+        size: const Size(320, 640),
+        scale: 1.32,
+        dark: true,
+      );
+      expect(find.text('1 条可参考 · 1 条观察中'), findsOneWidget);
+      await tap(tester, '近期任务的经验推断');
+      expect(find.textContaining('先用 cargo test 复现'), findsOneWidget);
+      expect(find.textContaining('交互请求'), findsOneWidget);
+      expect(find.textContaining('同一用途至少 4 次'), findsOneWidget);
+      expect(find.textContaining('folder-secret'), findsNothing);
+      await tester.ensureVisible(find.text('移除').first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('移除').first);
+      await tester.pumpAndSettle();
+      await tap(tester, '取消');
+      expect(items.length, 2);
+      await tester.tap(find.text('移除').first);
+      await tester.pumpAndSettle();
+      await tap(tester, '确认移除');
+      expect(items.single['id'], 'b' * 64);
+      expect(find.textContaining('先用 cargo test 复现'), findsNothing);
+      await tester.ensureVisible(find.text('清空经验推断'));
+      await tester.pumpAndSettle();
+      await tap(tester, '清空经验推断');
+      await tap(tester, '确认清空');
+      expect(find.text('近期任务的经验推断'), findsNothing);
+      expect(client.removed, isEmpty);
+      expect(client.rows.length, 2);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('sharing is opt in and can be revoked with learning paused', (
+    tester,
+  ) async {
+    final client = _Client();
+    await show(tester, client);
+    await tester.tap(find.bySemanticsLabel('记忆与学习'));
+    await tester.pumpAndSettle();
+    final sharing = find.byKey(const ValueKey('memory-portableStyle'));
+    expect(tester.widget<CupertinoSwitch>(sharing).value, isFalse);
+    await tester.ensureVisible(sharing);
+    await tester.pumpAndSettle();
+    await tester.tap(sharing);
+    await tester.pumpAndSettle();
+    final update = find.byKey(const ValueKey('memory-updateMemory'));
+    await tester.ensureVisible(update);
+    await tester.pumpAndSettle();
+    await tester.tap(update);
+    await tester.pumpAndSettle();
+    expect(client.preferences['updateMemory'], false);
+    expect(client.preferences['portableStyle'], true);
+    await tester.ensureVisible(sharing);
+    await tester.pumpAndSettle();
+    await tester.tap(sharing);
+    await tester.pumpAndSettle();
+    expect(client.preferences['portableStyle'], false);
+    expect(tester.widget<CupertinoSwitch>(sharing).onChanged, isNull);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+    'mobile switches keep learning separate from retrieval and do not install implicitly',
+    (tester) async {
+      final client = _Client();
+      await show(tester, client, size: const Size(320, 620), scale: 1.32);
+      await tester.tap(find.bySemanticsLabel('记忆与学习'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('memory-updateMemory')));
+      await tester.pumpAndSettle();
+      expect(client.preferences['updateMemory'], false);
+      expect(client.preferences['useMemory'], true);
+      expect(
+        tester
+            .widget<CupertinoSwitch>(
+              find.byKey(const ValueKey('memory-learnWorkflows')),
+            )
+            .onChanged,
+        isNull,
+      );
+      await tester.ensureVisible(find.text('关键词'));
+      await tester.pumpAndSettle();
+      await tap(tester, '关键词');
+      expect(client.preferences['searchMode'], 'lexical');
+      await tester.ensureVisible(find.text('本机语义'));
+      await tester.pumpAndSettle();
+      await tap(tester, '本机语义');
+      expect(find.text('下载并启用本机语义？'), findsOneWidget);
+      await tap(tester, '取消');
+      expect(client.preferences['searchMode'], 'lexical');
+      expect(client.preferences.containsKey('deviceAction'), false);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'manage opens the library from a narrow chat and refreshes on return',
+    (tester) async {
+      final client = _Client();
+      await show(
+        tester,
+        client,
+        size: const Size(320, 568),
+        child: ConversationMemorySetting(client: client, id: 'one'),
+      );
+      await tap(tester, '管理记忆');
+      expect(find.byType(MemoryWorkspace), findsOneWidget);
+      expect(find.text('全部 2'), findsOneWidget);
+      // Another view may change this thread while the library is open.
+      client.modes['one'] = 'readOnly';
+      await tester.tap(
+        find.byIcon(CupertinoIcons.chevron_left).hitTestable().first,
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(MemoryWorkspace), findsNothing);
+      expect(find.text('只读'), findsOneWidget);
+      expect(find.textContaining('负责人验收'), findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('read-only is saved on the selected chat and never on another', (
+    tester,
+  ) async {
+    final client = _Client();
+    await show(
+      tester,
+      client,
+      child: ConversationMemorySetting(client: client, id: 'one'),
+    );
+    expect(find.text('此助手最近更新 · 发布前由负责人验收'), findsOneWidget);
+    expect(
+      find.text('上次回答前提供的记忆 · 个人 2 条 · 项目 1 条 · 经验推断 1 条'),
+      findsOneWidget,
+    );
+    await tap(tester, '此对话的记忆');
+    await tap(tester, '只读');
+    expect(find.textContaining('负责人验收'), findsNothing);
+    expect(client.modes, {'one': 'readOnly'});
+    expect(find.textContaining('上次回答前提供'), findsNothing);
+    expect(find.text('只读'), findsOneWidget);
+    await show(
+      tester,
+      client,
+      child: ConversationMemorySetting(
+        key: const ValueKey('another'),
+        client: client,
+        id: 'two',
+      ),
+    );
+    expect(find.text('跟随全局设置'), findsOneWidget);
+  });
 
   testWidgets(
     'filters loaded memories and never shows stale search replies after clearing',
@@ -405,6 +838,33 @@ void main() {
   });
 
   testWidgets(
+    'an obsolete workflow can be inspected without recommending its prior checks',
+    (tester) async {
+      final client = _Client();
+      client.rows.add(
+        const WorkspaceMemoryEntry(
+          id: 'paused',
+          title: '旧的构建流程',
+          summary: '阅读源码 → cargo build',
+          origin: 'automatic',
+          tags: ['workflow', 'observed'],
+          memoryType: 'step',
+          scopeType: 'project',
+          status: 'pending_confirmation',
+          evidenceCount: 3,
+        ),
+      );
+      await show(tester, client);
+      await tap(tester, '暂不使用');
+      expect(find.textContaining('待确认'), findsOneWidget);
+      expect(find.textContaining('重复验证'), findsNothing);
+      await tap(tester, '旧的构建流程');
+      expect(find.textContaining('流程已暂停'), findsOneWidget);
+      expect(find.textContaining('重复验证'), findsNothing);
+    },
+  );
+
+  testWidgets(
     'inactive status never implies an item is still eligible, and deleted rows are hidden',
     (tester) async {
       final client = _Client();
@@ -527,6 +987,22 @@ void main() {
       );
       await tap(tester, '本机对话记忆');
       final switches = find.byType(CupertinoSwitch);
+      expect(find.textContaining('仅此助手以后用英文回复'), findsOneWidget);
+      final knowledge = find.descendant(
+        of: find
+            .ancestor(
+              of: find.text('自动记录助手规则与项目约定'),
+              matching: find.byType(Row),
+            )
+            .first,
+        matching: switches,
+      );
+      await tester.tap(knowledge);
+      await tester.pumpAndSettle();
+      expect(draft.policy['allowKnowledge'], isTrue);
+      expect(agent.memoryWritePolicy['allowKnowledge'], isFalse);
+      await tester.tap(knowledge);
+      await tester.pumpAndSettle();
       await tester.tap(switches.at(1));
       await tester.pumpAndSettle();
       await tester.tap(switches.first);

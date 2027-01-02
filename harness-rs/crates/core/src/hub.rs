@@ -323,6 +323,7 @@ impl Hub {
         );
         let scheduler = Arc::new(Scheduler::new(store.clone()));
         let memory_queue = worldbase_memory::MemoryEmbeddingQueue::new(store.clone());
+        store.warm_device();
         let application_registry = ApplicationRegistry::new(store.clone());
         application_registry.set_reserved_tool_names(
             tools

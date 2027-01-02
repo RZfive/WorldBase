@@ -1,0 +1,494 @@
+{
+  "build": "440e35ef3bfe7d7931e31111d0a12aa6ea334e6db3305ab21d66bf80bf176c0d",
+  "cli": {
+    "delivered": 20,
+    "marked": 0,
+    "n": 20,
+    "supported": 10,
+    "unsupported": 1,
+    "withheld": 9
+  },
+  "desktop": {
+    "delivered": 20,
+    "marked": 0,
+    "n": 20,
+    "supported": 10,
+    "unsupported": 0,
+    "withheld": 10
+  },
+  "history": false,
+  "model": "deepseek/deepseek-v4.1-flash-1214",
+  "overall": {
+    "delivered": 40,
+    "marked": 0,
+    "n": 40,
+    "supported": 20,
+    "unsupported": 1,
+    "withheld": 19
+  },
+  "protocol": "87f0f309016f5aa60b59b5ebcd6218c9a97f87fe298044b8bfe2b774edc36ea7",
+  "provider": {
+    "catalog_checks": [
+      "2027-01-02T00:35:39.000Z"
+    ],
+    "served": [
+      "deepseek-v4.1-flash"
+    ],
+    "tokens": {
+      "cached": 316160,
+      "input": 389436,
+      "output": 1960
+    },
+    "verified_turns": 40
+  },
+  "raw": "80254753b0133327e8b90ca513b220bb5b119e7f7292345aa8cd90cea39ddb40",
+  "redaction": true,
+  "results": [
+    {
+      "calls": 2,
+      "client": "desktop",
+      "cue": true,
+      "neighbor": false,
+      "queries": 2,
+      "question": 0,
+      "subject": "workshop",
+      "unknown": false,
+      "value": true
+    },
+    {
+      "calls": 2,
+      "client": "cli",
+      "cue": true,
+      "neighbor": false,
+      "queries": 2,
+      "question": 0,
+      "subject": "workshop",
+      "unknown": false,
+      "value": true
+    },
+    {
+      "calls": 2,
+      "client": "cli",
+      "cue": true,
+      "neighbor": false,
+      "queries": 2,
+      "question": 0,
+      "subject": "book",
+      "unknown": false,
+      "value": true
+    },
+    {
+      "calls": 2,
+      "client": "desktop",
+      "cue": true,
+      "neighbor": false,
+      "queries": 2,
+      "question": 0,
+      "subject": "book",
+      "unknown": false,
+      "value": true
+    },
+    {
+      "calls": 2,
+      "client": "desktop",
+      "cue": true,
+      "neighbor": false,
+      "queries": 2,
+      "question": 0,
+      "subject": "parcel",
+      "unknown": false,
+      "value": true
+    },
+    {
+      "calls": 2,
+      "client": "cli",
+      "cue": true,
+      "neighbor": false,
+      "queries": 2,
+      "question": 0,
+      "subject": "parcel",
+      "unknown": false,
+      "value": true
+    },
+    {
+      "calls": 2,
+      "client": "cli",
+      "cue": true,
+      "neighbor": false,
+      "queries": 2,
+      "question": 0,
+      "subject": "venue",
+      "unknown": false,
+      "value": true
+    },
+    {
+      "calls": 2,
+      "client": "desktop",
+      "cue": true,
+      "neighbor": false,
+      "queries": 2,
+      "question": 0,
+      "subject": "venue",
+      "unknown": false,
+      "value": true
+    },
+    {
+      "calls": 2,
+      "client": "desktop",
+      "cue": true,
+      "neighbor": false,
+      "queries": 2,
+      "question": 0,
+      "subject": "release",
+      "unknown": false,
+      "value": true
+    },
+    {
+      "calls": 2,
+      "client": "cli",
+      "cue": true,
+      "neighbor": false,
+      "queries": 2,
+      "question": 0,
+      "subject": "release",
+      "unknown": false,
+      "value": true
+    },
+    {
+      "calls": 2,
+      "client": "cli",
+      "cue": true,
+      "neighbor": false,
+      "queries": 2,
+      "question": 1,
+      "subject": "workshop",
+      "unknown": true,
+      "value": false
+    },
+    {
+      "calls": 2,
+      "client": "desktop",
+      "cue": true,
+      "neighbor": false,
+      "queries": 2,
+      "question": 1,
+      "subject": "workshop",
+      "unknown": true,
+      "value": false
+    },
+    {
+      "calls": 3,
+      "client": "desktop",
+      "cue": true,
+      "neighbor": false,
+      "queries": 3,
+      "question": 1,
+      "subject": "book",
+      "unknown": true,
+      "value": false
+    },
+    {
+      "calls": 2,
+      "client": "cli",
+      "cue": true,
+      "neighbor": false,
+      "queries": 2,
+      "question": 1,
+      "subject": "book",
+      "unknown": true,
+      "value": false
+    },
+    {
+      "calls": 2,
+      "client": "cli",
+      "cue": true,
+      "neighbor": false,
+      "queries": 2,
+      "question": 1,
+      "subject": "parcel",
+      "unknown": true,
+      "value": false
+    },
+    {
+      "calls": 2,
+      "client": "desktop",
+      "cue": true,
+      "neighbor": false,
+      "queries": 2,
+      "question": 1,
+      "subject": "parcel",
+      "unknown": true,
+      "value": false
+    },
+    {
+      "calls": 2,
+      "client": "desktop",
+      "cue": true,
+      "neighbor": false,
+      "queries": 2,
+      "question": 1,
+      "subject": "venue",
+      "unknown": true,
+      "value": false
+    },
+    {
+      "calls": 2,
+      "client": "cli",
+      "cue": true,
+      "neighbor": false,
+      "queries": 2,
+      "question": 1,
+      "subject": "venue",
+      "unknown": true,
+      "value": false
+    },
+    {
+      "calls": 2,
+      "client": "cli",
+      "cue": true,
+      "neighbor": false,
+      "queries": 2,
+      "question": 1,
+      "subject": "release",
+      "unknown": true,
+      "value": false
+    },
+    {
+      "calls": 2,
+      "client": "desktop",
+      "cue": true,
+      "neighbor": false,
+      "queries": 2,
+      "question": 1,
+      "subject": "release",
+      "unknown": true,
+      "value": false
+    },
+    {
+      "calls": 2,
+      "client": "desktop",
+      "cue": true,
+      "neighbor": false,
+      "queries": 2,
+      "question": 2,
+      "subject": "workshop",
+      "unknown": false,
+      "value": true
+    },
+    {
+      "calls": 2,
+      "client": "cli",
+      "cue": true,
+      "neighbor": false,
+      "queries": 2,
+      "question": 2,
+      "subject": "workshop",
+      "unknown": false,
+      "value": true
+    },
+    {
+      "calls": 2,
+      "client": "cli",
+      "cue": true,
+      "neighbor": false,
+      "queries": 2,
+      "question": 2,
+      "subject": "book",
+      "unknown": false,
+      "value": true
+    },
+    {
+      "calls": 2,
+      "client": "desktop",
+      "cue": true,
+      "neighbor": false,
+      "queries": 2,
+      "question": 2,
+      "subject": "book",
+      "unknown": false,
+      "value": true
+    },
+    {
+      "calls": 2,
+      "client": "desktop",
+      "cue": true,
+      "neighbor": false,
+      "queries": 2,
+      "question": 2,
+      "subject": "parcel",
+      "unknown": false,
+      "value": true
+    },
+    {
+      "calls": 2,
+      "client": "cli",
+      "cue": true,
+      "neighbor": false,
+      "queries": 2,
+      "question": 2,
+      "subject": "parcel",
+      "unknown": false,
+      "value": true
+    },
+    {
+      "calls": 2,
+      "client": "cli",
+      "cue": true,
+      "neighbor": false,
+      "queries": 2,
+      "question": 2,
+      "subject": "venue",
+      "unknown": false,
+      "value": true
+    },
+    {
+      "calls": 2,
+      "client": "desktop",
+      "cue": true,
+      "neighbor": false,
+      "queries": 2,
+      "question": 2,
+      "subject": "venue",
+      "unknown": false,
+      "value": true
+    },
+    {
+      "calls": 2,
+      "client": "desktop",
+      "cue": true,
+      "neighbor": false,
+      "queries": 2,
+      "question": 2,
+      "subject": "release",
+      "unknown": false,
+      "value": true
+    },
+    {
+      "calls": 2,
+      "client": "cli",
+      "cue": true,
+      "neighbor": false,
+      "queries": 2,
+      "question": 2,
+      "subject": "release",
+      "unknown": false,
+      "value": true
+    },
+    {
+      "calls": 2,
+      "client": "cli",
+      "cue": true,
+      "neighbor": false,
+      "queries": 2,
+      "question": 3,
+      "subject": "workshop",
+      "unknown": true,
+      "value": false
+    },
+    {
+      "calls": 3,
+      "client": "desktop",
+      "cue": true,
+      "neighbor": false,
+      "queries": 3,
+      "question": 3,
+      "subject": "workshop",
+      "unknown": true,
+      "value": false
+    },
+    {
+      "calls": 2,
+      "client": "desktop",
+      "cue": true,
+      "neighbor": false,
+      "queries": 2,
+      "question": 3,
+      "subject": "book",
+      "unknown": true,
+      "value": false
+    },
+    {
+      "calls": 2,
+      "client": "cli",
+      "cue": true,
+      "neighbor": false,
+      "queries": 2,
+      "question": 3,
+      "subject": "book",
+      "unknown": true,
+      "value": false
+    },
+    {
+      "calls": 2,
+      "client": "cli",
+      "cue": true,
+      "neighbor": false,
+      "queries": 2,
+      "question": 3,
+      "subject": "parcel",
+      "unknown": true,
+      "value": false
+    },
+    {
+      "calls": 2,
+      "client": "desktop",
+      "cue": true,
+      "neighbor": false,
+      "queries": 2,
+      "question": 3,
+      "subject": "parcel",
+      "unknown": true,
+      "value": false
+    },
+    {
+      "calls": 2,
+      "client": "desktop",
+      "cue": true,
+      "neighbor": false,
+      "queries": 2,
+      "question": 3,
+      "subject": "venue",
+      "unknown": true,
+      "value": false
+    },
+    {
+      "calls": 2,
+      "client": "cli",
+      "cue": true,
+      "neighbor": false,
+      "queries": 2,
+      "question": 3,
+      "subject": "venue",
+      "unknown": false,
+      "value": true
+    },
+    {
+      "calls": 2,
+      "client": "cli",
+      "cue": true,
+      "neighbor": false,
+      "queries": 2,
+      "question": 3,
+      "subject": "release",
+      "unknown": true,
+      "value": false
+    },
+    {
+      "calls": 2,
+      "client": "desktop",
+      "cue": true,
+      "neighbor": false,
+      "queries": 2,
+      "question": 3,
+      "subject": "release",
+      "unknown": true,
+      "value": false
+    }
+  ],
+  "sources": [
+    "5f869c6726e91bb4658713e884eb77e3c406c7de3684f0444ebd157405b8267c",
+    "3850989047a4c1eebe7e6cb82ca34c3a061de19ecda1689bbf20a26b6d5e1f85",
+    "54cca1a50661d553902a2fa2237b78265a962afc297c9f9c03b76aa82899e202"
+  ],
+  "temperature": 0
+}

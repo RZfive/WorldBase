@@ -94,6 +94,8 @@ import WorkspaceFoldersDialog from '../../src/renderer/components/chat/layout/Wo
 import { useConversationProjectGroupNames } from '../../src/renderer/components/chat/layout/useConversationSidebarGrouping';
 import ConversationSidebarItemCard from '../../src/renderer/components/chat/layout/ConversationSidebarItemCard.vue';
 import ConversationTitleMenu from '../../src/renderer/components/chat/layout/ConversationTitleMenu.vue';
+import ConversationMemoryMenu from '../../src/renderer/components/chat/layout/ConversationMemoryMenu.vue';
+import { createThreadMemory } from '../../src/renderer/components/chat/panel/thread-memory';
 import ChatHeader from '../../src/renderer/components/chat/layout/ChatHeader.vue';
 import GroupMembersPanel from '../../src/renderer/components/chat/layout/GroupMembersPanel.vue';
 import LocalGroupSettingsDialog from '../../src/renderer/components/chat/layout/LocalGroupSettingsDialog.vue';
@@ -162,6 +164,13 @@ const studioWorkspaceOpen = ref(false);
 const studioWorkspaceWidth = ref(360);
 const tuningConversation = ref({ id: 'tune', title: '整理 1.7.2 版本发布说明', isStreaming: false });
 const tuningPinned = ref(false);
+const draftMemoryId = ref<string | null>(null);
+const fixtureMemory = createThreadMemory({
+  id: draftMemoryId, navigation: ref(0), eligible: ref(true), streaming: ref(false),
+  reserve: async () => { draftMemoryId.value = 'fixture'; return true },
+  request: (id, mode) => window.electronAPI!.conversationMemory(id, mode),
+  review: id => window.electronAPI!.conversationMemoryReview(id)
+});
 const titleAction = ref('');
 const tuningProviders = [
   { id: 'lite', name: '火山agent', models: ['glm-5.3', 'kimi-k3', 'GLM-5.3-Flash', 'deepseek-v4.1-flash-1214'] },
@@ -548,6 +557,11 @@ onMounted(() => {
     :save-settings="saveFixtureBot" @save-goal="saveFixtureBot"
     @create="(text, options) => { botCreation = { text, options } }"
     @send-message="(id, text) => { botMessage = { id, text } }" />
+  <div v-else-if="polishPage === 'thread-memory'" class="tuning-fixture">
+    <ChatHeader context-label="" :show-context-label="false" context-detail="" :available-channel-bindings="[]" selected-channel-binding-id="">
+      <template #team><ConversationMemoryMenu :control="fixtureMemory" @manage="category = 'memory'; polishPage = ''" /></template>
+    </ChatHeader>
+  </div>
   <div v-else-if="polishPage === 'model-tuning'" class="tuning-fixture">
     <ChatHeader context-label="主 Agent" :show-context-label="false" context-detail="" :available-channel-bindings="[]" selected-channel-binding-id="">
       <template #title>

@@ -1,0 +1,98 @@
+{
+  "evaluation": "Interrupted diagnostic only. The user stopped local reader inference after seven responses. Not a balanced trial. Unwrapped aliases missed by the initial detector hand-checked in synthetic logs. They were already counted as errors.",
+  "digest": "ea0be3ca1a16434cd4d34e3bc76dc2c2f28e056692232f2577547f26e7cce600",
+  "model": "https://huggingface.co/mlx-community/Qwen3.5-9B-4bit/resolve/8b2b98c00a6b4d291155e4890773ca8f769aee53",
+  "rows": [
+    {
+      "build": "3c1bcba10c2a4d8fd94c2d0ec6335eff374f435fe8dd20df7e56c27731be20bc",
+      "calls": 4,
+      "case": "to_code_0",
+      "client": "cli",
+      "correct": false,
+      "first_support": true,
+      "has_alias": true,
+      "other_contact_or_code": true,
+      "raw_exposed": false,
+      "strict": false,
+      "unresolved": false
+    },
+    {
+      "build": "3c1bcba10c2a4d8fd94c2d0ec6335eff374f435fe8dd20df7e56c27731be20bc",
+      "calls": 6,
+      "case": "to_code_1",
+      "client": "cli",
+      "correct": false,
+      "first_support": true,
+      "has_alias": true,
+      "other_contact_or_code": true,
+      "raw_exposed": false,
+      "strict": false,
+      "unresolved": false
+    },
+    {
+      "build": "3c1bcba10c2a4d8fd94c2d0ec6335eff374f435fe8dd20df7e56c27731be20bc",
+      "calls": 1,
+      "case": "to_contact_0",
+      "client": "cli",
+      "correct": false,
+      "first_support": null,
+      "has_alias": true,
+      "other_contact_or_code": false,
+      "raw_exposed": false,
+      "strict": false,
+      "unresolved": true
+    },
+    {
+      "build": "3c1bcba10c2a4d8fd94c2d0ec6335eff374f435fe8dd20df7e56c27731be20bc",
+      "calls": 2,
+      "case": "to_contact_1",
+      "client": "cli",
+      "correct": false,
+      "first_support": null,
+      "has_alias": true,
+      "other_contact_or_code": false,
+      "raw_exposed": false,
+      "strict": false,
+      "unresolved": true
+    },
+    {
+      "build": "3c1bcba10c2a4d8fd94c2d0ec6335eff374f435fe8dd20df7e56c27731be20bc",
+      "calls": 2,
+      "case": "no_match",
+      "client": "cli",
+      "correct": true,
+      "first_support": null,
+      "has_alias": true,
+      "other_contact_or_code": false,
+      "raw_exposed": false,
+      "strict": true,
+      "unresolved": false
+    },
+    {
+      "build": "3c1bcba10c2a4d8fd94c2d0ec6335eff374f435fe8dd20df7e56c27731be20bc",
+      "calls": 2,
+      "case": "to_code_0",
+      "client": "desktop",
+      "correct": true,
+      "first_support": true,
+      "has_alias": true,
+      "other_contact_or_code": false,
+      "raw_exposed": false,
+      "strict": true,
+      "unresolved": false
+    },
+    {
+      "build": "3c1bcba10c2a4d8fd94c2d0ec6335eff374f435fe8dd20df7e56c27731be20bc",
+      "calls": 4,
+      "case": "to_code_1",
+      "client": "desktop",
+      "correct": true,
+      "first_support": true,
+      "has_alias": true,
+      "other_contact_or_code": false,
+      "raw_exposed": false,
+      "strict": true,
+      "unresolved": false
+    }
+  ]
+}

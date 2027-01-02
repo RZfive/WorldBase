@@ -4,6 +4,9 @@
 //! there is deliberately no knowledge/recall-report channel here.
 
 mod preferences;
+mod provided;
+pub(crate) use provided::supplied_text;
+pub(crate) mod rules;
 pub use preferences::selected_statement;
 pub(crate) use preferences::{
     explicit_preferences, manual_preference, permission_statement, preference_changes,
@@ -52,6 +55,18 @@ pub fn model_memory_details(entry: &WorkspaceMemoryEntry) -> Option<&str> {
     entry.details.as_deref()
 }
 
+/// A step edit names the operation to retire as well as the replacement.
+/// Keep that instruction for local audit, but only give a model the current
+/// sequence. The synthesized sequence must never be attributed as a quote.
+pub fn model_memory_quote(entry: &WorkspaceMemoryEntry) -> Option<&str> {
+    if legacy_insight(entry)
+        || (entry.lifecycle.origin == "automatic" && rules::amend::from_entry(entry).is_some())
+    {
+        return None;
+    }
+    entry.source_text.as_deref()
+}
+
 pub(crate) fn contains_placeholder(entry: &WorkspaceMemoryEntry) -> bool {
     [&entry.title, &entry.summary]
         .into_iter()
@@ -91,8 +106,20 @@ pub(crate) fn model_memory_title(title: &str, summary: &str) -> Option<String> {
 /// Older builds copied the entire user turn to every extracted preference.
 /// Keep the local record intact, but authorize only an exact supporting quote
 /// for model-facing reads (including tool calls and semantic results).
-pub(crate) fn for_recall(mut entry: WorkspaceMemoryEntry) -> Option<WorkspaceMemoryEntry> {
-    if legacy_im_entry(&entry) || memory_needs_repair(&entry) {
+pub(crate) fn for_recall(entry: WorkspaceMemoryEntry) -> Option<WorkspaceMemoryEntry> {
+    if entry.memory_type == "step"
+        && entry.lifecycle.origin == "automatic"
+        && !entry.pinned
+        && !entry.tags.iter().any(|t| t == "standing-rule")
+        && (entry.lifecycle.evidence_count < 2 || entry.tags.iter().any(|tag| tag == "tools"))
+    {
+        return None;
+    }
+    validated(entry)
+}
+
+pub(crate) fn validated(mut entry: WorkspaceMemoryEntry) -> Option<WorkspaceMemoryEntry> {
+    if entry.lifecycle.restricted || legacy_im_entry(&entry) || memory_needs_repair(&entry) {
         return None;
     }
     if let Some(title) = model_memory_title(&entry.title, &entry.summary) {
@@ -103,6 +130,27 @@ pub(crate) fn for_recall(mut entry: WorkspaceMemoryEntry) -> Option<WorkspaceMem
     }
     if legacy_insight(&entry) {
         entry.source_text = None;
+    }
+    if let Some(predicate) = entry.lifecycle.source_predicate.as_deref() {
+        if entry.scope_type != "user"
+            || entry.memory_type != "user_trait"
+            || !entry.tags.iter().any(|t| t == "user-stated")
+            || preferences::item_fact(predicate, entry.source_text.as_deref()?)? != entry.summary
+        {
+            return None;
+        }
+        return Some(entry);
+    }
+    if entry.lifecycle.origin == "automatic" && entry.tags.iter().any(|tag| tag == "standing-rule")
+    {
+        let r = rules::supported_rule(&entry)?;
+        if r.summary() != entry.summary
+            || (r.kind == rules::Kind::Workflow) != (entry.memory_type == "step")
+            || (r.kind == rules::Kind::Checkpoint) != rules::checkpoint(&entry)
+        {
+            return None;
+        }
+        return Some(entry);
     }
     if entry.lifecycle.origin == "automatic" && entry.tags.iter().any(|tag| tag == "ai-selected") {
         let source = entry.source_text.as_deref()?;
@@ -147,6 +195,9 @@ pub(crate) fn can_revoke(entry: &WorkspaceMemoryEntry) -> bool {
             .is_some_and(|id| id.starts_with("im_"))
         && entry.tags.iter().any(|tag| tag == "user-stated")
         && entry.source_text.as_deref().is_some_and(|text| {
+            if let Some(predicate) = &entry.lifecycle.source_predicate {
+                return preferences::item_fact(predicate, text).as_ref() == Some(&entry.summary);
+            }
             explicit_preferences(text)
                 .iter()
                 .any(|(fact, _)| *fact == entry.summary)

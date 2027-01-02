@@ -1738,7 +1738,14 @@ export async function initializeServices (rendererReady?: Promise<void>): Promis
     broadcastToAppWindows('appUpdate:stateChanged', state)
   })
   mainState.chatHistory = new ChatHistoryStore(userDataPath)
-  mainState.chatHistory.onCliConversation = id => broadcastToAppWindows('desktop:history', id)
+  mainState.chatHistory.onCliConversation = id => {
+    broadcastToAppWindows('desktop:history', id)
+    // A CLI import bypasses the normal IPC save. Mirror the accepted desktop
+    // branch, never the raw inbox payload or the terminal's private transcript.
+    void mainState.chatHistory?.get(id).then(row => {
+      if (row) scheduleConversationCatalogSave(row, 100)
+    }).catch(() => {})
+  }
   mainState.aiLogStore = new AILogStore(userDataPath)
   mainState.skillStore = new SkillStore(userDataPath)
   mainState.agentStore = new AgentStore(userDataPath)

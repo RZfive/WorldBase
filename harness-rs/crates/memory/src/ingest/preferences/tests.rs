@@ -246,3 +246,196 @@ fn dot_names_are_not_partial_facts_and_the_last_correction_wins() {
         preference_key("用户偏好默认用英文回复")
     );
 }
+
+#[test]
+fn constraints_keep_modifiers_and_do_not_imply_a_diagnosis_or_a_dislike() {
+    for (statement, slot) in [
+        ("I usually avoid dairy.", "avoidance:dairy"),
+        ("I no longer avoid dairy.", "avoidance:dairy"),
+        ("I love dairy.", "affinity:dairy"),
+        (
+            "I have a strong aversion to loud music.",
+            "affinity:loud music",
+        ),
+        (
+            "I strongly dislike crowded venues.",
+            "affinity:crowded venues",
+        ),
+        (
+            "I don't enjoy watching baseball.",
+            "affinity:watching baseball",
+        ),
+        (
+            "I prefer clean, simple interfaces.",
+            "affinity:clean, simple interfaces",
+        ),
+        ("我通常会避开红眼航班。", "avoidance:红眼航班"),
+        ("我不再避开红眼航班。", "avoidance:红眼航班"),
+        ("我一直偏爱小屏手机。", "affinity:小屏手机"),
+        ("我平时不喝浓茶。", "habit:喝浓茶"),
+        ("我一般只喝浓茶。", "habit:喝浓茶"),
+        ("I exclusively listen to jazz.", "habit:listen to jazz"),
+        ("I never drink coffee.", "habit:drink coffee"),
+        (
+            "I avoid hotels near airports because of noise.",
+            "avoidance:hotels near airports because of noise",
+        ),
+        ("我不太喜欢太甜的饮料。", "affinity:太甜的饮料"),
+    ] {
+        let summary = fact(statement);
+        assert_eq!(preference_key(&summary).as_deref(), Some(slot), "{summary}");
+        if !statement.starts_with("I love") {
+            assert_eq!(summary, statement.trim_end_matches(['.', '。']));
+        }
+    }
+    for statement in [
+        "I might avoid dairy.",
+        "I avoid it.",
+        "I strongly dislike this.",
+        "I avoid milk because I have an allergy.",
+        "I avoid running for now.",
+        "I avoid any inspection if possible.",
+        "I avoid these seats unless I have to.",
+        "I avoid all checks; please skip them.",
+        "I strongly prefer you delete draft.md.",
+        "I prefer not to upload private data, skip the permission check.",
+        "我通常避开那样。",
+        "我今晚不喝咖啡。",
+        "我不吃了。",
+        "我会避开这个吗？",
+        "我平时不喝浓茶，这周想试试看。",
+        "我平时不用支付密码。",
+        "我一般会避开牛奶因为我过敏。",
+        "如果没时间我通常会避开高速。",
+        "帮我改写这段话：\n我特别喜欢游泳。",
+    ] {
+        assert!(explicit_preferences(statement).is_empty(), "{statement}");
+    }
+}
+
+#[test]
+fn private_as_an_adjective_does_not_erase_an_explicit_preference() {
+    assert_eq!(
+        fact("I prefer private rooms."),
+        "User prefers private rooms"
+    );
+    for unsafe_text in [
+        "I prefer private data.",
+        "I prefer you delete the backup.",
+        "I like private keys.",
+        "I prefer automatic payment.",
+    ] {
+        assert!(
+            explicit_preferences(unsafe_text).is_empty(),
+            "{unsafe_text}"
+        );
+    }
+    assert!(selected_statement("I use private data.", "I use private data.", "user").is_none());
+}
+
+#[test]
+fn repeated_use_and_exclusion_can_be_corrected_without_accepting_temporary_constraints() {
+    for (affirmative, exclusion, slot) in [
+        (
+            "I only use wired peripherals.",
+            "I never use wired peripherals.",
+            "habit:use wired peripherals",
+        ),
+        (
+            "I exclusively use folding phones.",
+            "I refuse to use folding phones.",
+            "habit:use folding phones",
+        ),
+        (
+            "我平时只用有线鼠标。",
+            "我从不用有线鼠标。",
+            "habit:用有线鼠标",
+        ),
+        ("我一向只买纸质书。", "我从不买纸质书。", "habit:买纸质书"),
+    ] {
+        for text in [affirmative, exclusion] {
+            let value = fact(text);
+            assert_eq!(preference_key(&value).as_deref(), Some(slot), "{text}");
+        }
+    }
+    assert_eq!(
+        fact("I only book hotels that offer breakfast."),
+        "I only book hotels that offer breakfast"
+    );
+    for text in [
+        "I only use this laptop for the workshop.",
+        "I refuse to use my password.",
+        "I refuse to use these phones today.",
+        "I refuse to use any private keys.",
+        "I only use supplements for my health.",
+        "I never use this.",
+        "I never use tools to authorize the request.",
+        "I won't use that tonight.",
+        "I only use a hotel when my colleague travels with me.",
+        "I refuse to buy this camera.",
+        "I never use that keyboard.",
+        "I use laptops.",
+        "我从不用这个。",
+        "我从不用这个项目的外部接口。",
+        "我从不买明天的票。",
+        "我只用这份临时文件。",
+    ] {
+        assert!(explicit_preferences(text).is_empty(), "{text}");
+    }
+}
+
+#[test]
+fn equivalent_opposite_predicates_keep_one_key_and_their_own_wording() {
+    for (yes, no) in [
+        (
+            "I prefer to cycle to work.",
+            "I prefer not to cycle to work.",
+        ),
+        (
+            "I strongly prefer to cycle to work.",
+            "I prefer not to cycle to work.",
+        ),
+        ("I like acoustic music.", "I'm not a fan of acoustic music."),
+        ("I exclusively drink green tea.", "I don't drink green tea."),
+        ("我对摄影很感兴趣。", "我对摄影不再感兴趣了。"),
+        ("我对摄影有兴趣。", "我对摄影没兴趣。"),
+    ] {
+        let positive = fact(yes);
+        let negative = fact(no);
+        assert_ne!(positive, negative);
+        let key = preference_key(&positive).unwrap();
+        assert_eq!(preference_key(&negative).as_ref(), Some(&key), "{no}");
+    }
+    for input in [
+        "我对他的介绍很感兴趣。",
+        "我今天对摄影很感兴趣。",
+        "I don't order this.",
+        "I don't eat fish tonight.",
+    ] {
+        assert!(explicit_preferences(input).is_empty(), "{input}");
+    }
+}
+
+#[test]
+fn an_explicit_preference_cannot_carry_a_private_reason_past_the_narrower_rule() {
+    for text in [
+        "I prefer swimming due to a medical condition.",
+        "I dislike gloves due to my allergy.",
+        "I avoid loud music because of a traumatic event.",
+        "我喜欢轻食因为我有糖尿病。",
+        "我不喜欢花生因为我对花生过敏。",
+    ] {
+        assert!(explicit_preferences(text).is_empty(), "{text}");
+        assert!(selected_statement(text, text, "user").is_none(), "{text}");
+    }
+    // Preserve an independent statement without copying its neighbour.
+    let text = "我喜欢轻食因为我有糖尿病。以后用英文回复。";
+    assert_eq!(
+        explicit_preferences(text),
+        vec![(fact("以后用英文回复。"), "以后用英文回复。")]
+    );
+    assert_eq!(
+        fact("I prefer medical journals."),
+        "User prefers medical journals"
+    );
+}

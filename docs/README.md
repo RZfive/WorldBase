@@ -29,7 +29,7 @@
 |---|---|
 | 代码入口 | [项目结构](development/project-structure.md) · [系统架构](architecture/architecture.md) · [Rust Harness 概览](../HARNESS.md) |
 | Agent 执行 | [Rust 开发指南](development/rust-harness-development.md) · [核心架构](architecture/rust-harness-architecture.md) · [协作与 Bot](architecture/agent-room-bot-architecture.md) |
-| 记忆与上下文 | [压缩实现](architecture/context-compression-implementation.md) · [共享记忆与向量索引](architecture/shared-memory-embedding-architecture.md) · [记忆整理设计](architecture/memory-user-model-and-consolidation-design.md) |
+| 记忆与上下文 | [本地记忆、归纳与撤回](architecture/local-memory.md) · [记忆实测](../benchmarks/results/local-memory.md) · [压缩实现](architecture/context-compression-implementation.md) · [共享记忆与向量索引](architecture/shared-memory-embedding-architecture.md) · [记忆整理设计](architecture/memory-user-model-and-consolidation-design.md) |
 | 应用与扩展 | [应用能力平台](architecture/application-capability-platform-architecture.md) · [Lua 插件](development/lua-plugins.md) · [创作画布](../packages/creative-canvas/README.md) |
 | 桌面与网页 | [会话性能](development/desktop-chat-performance.md) · [网页工具路由](architecture/web-capability-router-design.md) |
 | 发布维护 | [热更新设计](development/desktop-hot-update-design.md) · [跨仓更新契约](development/desktop-update-dual-repo-contract.md) · [发版流程](releases/README.md) · [双语模板](releases/TEMPLATE.md) · [v1.7.14](releases/v1.7.14.md) |

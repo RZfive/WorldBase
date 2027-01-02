@@ -215,6 +215,82 @@ test('model settings protect unsaved choices, do not probe providers on mount, a
   assert.deepEqual(writes, ['settings', 'cleanup'])
 })
 
+test('terminal queries need an explicit endpoint grant and never follow a new gateway', async t => {
+  const { SettingsStore } = await import('../src/main/settings/settings-store.ts')
+  const { mkdtemp, rm } = await import('node:fs/promises')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const directory = await mkdtemp(join(tmpdir(), 'worldbase-cli-query-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const store = new SettingsStore(directory)
+  function provider (baseUrl, key = 'test-key', enabled = true) {
+    store.saveProviders({ providers: [{ id: 'p', name: 'test', models: ['chat'], apiKey: key, baseUrl, activeModel: 'chat',
+      embeddingModels: [{ id: 'v', enabled }] }], enabledProviderIds: ['p'], activeProviderId: 'p' })
+  }
+  const initial = { enabled: true, providerId: 'p', modelId: 'v' }
+  const active = { ...initial, cliQueries: true }
+  const safe = 'https://index.example.test/v1'
+  provider(safe)
+  store.saveMemoryEmbeddingSettings(initial)
+  assert.deepEqual(store.getMemoryEmbeddingSettings(), initial)
+  store.saveMemoryEmbeddingSettings(active)
+  const reload = () => new SettingsStore(directory).getMemoryEmbeddingSettings()
+  assert.deepEqual(reload(), active)
+  assert.deepEqual(store.read().memoryEmbeddingSettings, { ...active, cliEndpoint: safe })
+  provider(safe)
+  assert.deepEqual(reload(), active)
+  provider('https://changed.example.test/v1')
+  assert.deepEqual(reload(), initial)
+  provider(safe)
+  assert.deepEqual(reload(), initial)
+  store.saveMemoryEmbeddingSettings(active)
+  provider(safe, 'a-new-account')
+  assert.deepEqual(reload(), initial)
+  for (const base of ['http://remote.test', 'https://user:password@remote.test', 'https://example.test/?k=secret', 'broken']) {
+    provider(base)
+    assert.throws(() => store.saveMemoryEmbeddingSettings(active))
+    assert.deepEqual(reload(), initial)
+  }
+  provider('http://127.0.0.1:3210/v1')
+  store.saveMemoryEmbeddingSettings(active)
+  assert.deepEqual(reload(), active)
+  provider('http://127.0.0.1:3210/v1', 'test-key', false)
+  assert.deepEqual(reload(), initial)
+  assert.throws(() => store.saveMemoryEmbeddingSettings(active))
+  store.saveMemoryEmbeddingSettings({ ...active, enabled: false })
+  assert.deepEqual(reload(), { ...initial, enabled: false })
+})
+
+test('a terminal query grant is unsaved until confirmed and resets with model selection', async t => {
+  const fixture = rendererFixture(t)
+  const writes = []
+  fixture.window.electronAPI = {
+    getProviders: async () => ({ providers: [{ id: 'p', models: ['chat'], embeddingModels: [{ id: 'v' }, { id: 'other' }] }] }),
+    getMemoryEmbeddingSettings: async () => ({ enabled: true, providerId: 'p', modelId: 'v', cliQueries: true }),
+    getMemoryCompactionSettings: async () => ({}),
+    getMemoryCompactionStatus: async () => ({ status: 'idle' }),
+    saveMemoryEmbeddingSettings: async settings => { writes.push(settings); return settings }
+  }
+  const { state } = fixture.mount(Models, { eligible: true, visible: true, busy: false })
+  await flush()
+  assert.equal(state.dirty, false)
+  assert.equal(state.embedding.cliQueries, true)
+  state.embedding.cliQueries = false
+  assert.equal(state.dirty, true)
+  assert.equal(writes.length, 0)
+  await state.save()
+  assert.deepEqual(writes[0], { enabled: true, providerId: 'p', modelId: 'v' })
+  state.embedding.cliQueries = true
+  await state.save()
+  assert.equal(writes[1].cliQueries, true)
+  state.embedding.modelId = 'other'
+  assert.ok(!state.embedding.cliQueries)
+  state.embedding.cliQueries = true
+  state.embedding.enabled = false
+  assert.ok(!state.embedding.cliQueries)
+  assert.equal(writes.length, 2)
+})
+
 test('a subscription error stays actionable without presenting the index as ready or requiring a remote retry', async t => {
   const fixture = rendererFixture(t)
   let checks = 0
@@ -237,4 +313,29 @@ test('a subscription error stays actionable without presenting the index as read
   state.embedding.modelId = 'other'
   assert.equal(state.phase, 'unsaved')
   assert.equal(state.subscriptionIssue, false)
+})
+
+test('display labels are searchable and disappear with their catalog, learning-only is explicit', async t => {
+  const fixture = rendererFixture(t)
+  const entry = { ...manual, scopeId: 'folder-phbpiegnnkahfocpfjfcdcgidbgdhnkd' }
+  let folderNames = { [entry.scopeId]: 'Notebook' }
+  fixture.window.electronAPI = {
+    listMemory: async () => [],
+    memoryPreferences: async patch => ({ useMemory: false, updateMemory: true, device: {}, ...patch }),
+    getMemoryLibrary: async () => ({ entries: [entry], insights: [], folderNames })
+  }
+  const { state } = fixture.mount(Panel)
+  await flush()
+  assert.match(state.scopeLabel(entry), /Notebook · gdhnkd/)
+  assert.equal(state.summary, '仅更新')
+  state.query = 'notebook'
+  assert.equal(state.matches.length, 1)
+  folderNames = {}
+  await state.loadMemory()
+  assert.equal(state.matches.length, 0)
+  assert.match(state.scopeLabel(entry), /gdhnkd/)
+  await state.configure({ updateMemory: false })
+  assert.equal(state.summary, '记忆已暂停')
+  await state.configure({ useMemory: true, updateMemory: false })
+  assert.equal(state.summary, '只读')
 })

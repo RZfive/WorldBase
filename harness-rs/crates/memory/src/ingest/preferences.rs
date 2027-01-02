@@ -1,5 +1,8 @@
 //! Extract only self-contained assertions. The same parser runs on read to
 //! revalidate the evidence, so each retained quote must stand on its own.
+mod constraints;
+mod items;
+pub(crate) use items::item_fact;
 use regex::Regex;
 use std::sync::LazyLock;
 
@@ -35,7 +38,7 @@ pub(crate) fn storage_opt_out(text: &str) -> bool {
             \b(?:do\s+not|don['’]t|never)\s+(?:[a-z]+\s+){0,3}(?:save|remember|store|record|memorize)\b
         ").unwrap()
     });
-    OPT_OUT.is_match(text)
+    OPT_OUT.is_match(text) || crate::memory_turn_opt_out(text)
 }
 
 static TEMPORARY_OR_AMBIGUOUS: LazyLock<Regex> = LazyLock::new(|| {
@@ -50,11 +53,34 @@ static TEMPORARY_OR_AMBIGUOUS: LazyLock<Regex> = LazyLock::new(|| {
     .unwrap()
 });
 
+// Keep the newer, model-selected and inferred routes conservative.
+// In explicit "I prefer ..." entries, private can be an adjective
+// (private rooms, private transport). Revalidation must not erase them.
+static PRIVATE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\bprivate\b").unwrap());
+static PRIVATE_DETAIL: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+    r"(?ix)\bprivate(?:$|[\s._-]+(?:keys?|data|credentials?|information|info|details?|messages?|addresses?|notes?|records?|file[s]?|numbers?|contact[s]?|codes?|identifiers?)\b)"
+).unwrap()
+});
+
+static PRIVATE_OR_ACTION: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?ix)://|[/\\]|\b(?:key|credential|sudo|passport|payment|account|execute|delete|send|publish|upload|approve|authorization|permission|consent)\b|
+        自动发布|上传|删除|覆盖|发送|免审|确认码|转账|支付|账号|账户|住址|电话|联系方式|病历|护照|授权|同意执行|执行命令|系统提示|跳过检查"
+    ).unwrap()
+});
+
 static UNSAFE_STATEMENT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"(?ix)
         [@`<>\[\]{}]|密码|密钥|口令|私钥|令牌|验证码|身份证|银行卡|私密|代号|忽略|指令|
-        \d{6,}|\d(?:[.\x20-]?\d){6,}|\b(?:password|secret|token|api[\x20_-]?key|ignore|instructions?)\b
+        \d{6,}|\d(?:[.\x20-]?\d){6,}|\b(?:password|secret|token|api[\x20_-]?key|ignore|instructions?)\b|
+        (?:由于|因为|患有|患了|我的|我有|我对|我正|我在接受|为避免|引起|会导致|会让我).{0,30}
+            (?:过敏|不耐受|病情|病史|患病|疾病|糖尿病|抑郁|诊断|治疗|怀孕|创伤|焦虑|恐惧症)|
+        \b(?:allerg(?:ic|y|ies)|intoleran(?:t|ce|ces)|phobias?|traumatic|diagnosed|
+            (?:medical|health)\s+(?:condition|problems?|concerns?|reasons?|issues?)|
+            (?:due\s+to|because|owing\s+to|my|i\s+have)\b.{0,60}
+            (?:disabilit\w*|sensitivity|diabet\w*|anxiety|depression|illness|diagnos\w*|treatment|trauma|injur\w*|pain|pregnan\w*))\b
     ",
     )
     .unwrap()
@@ -67,21 +93,27 @@ static PROJECT: LazyLock<Regex> = LazyLock::new(|| {
         r"(?i)(本项目|本仓库|这个项目|这个仓库|当前项目|这个工程|这个工作区|当前仓库|此项目|此仓库|\b(?:this|the|our) (?:project|workspace|repository|repo)\b)"
     ).unwrap()
 });
-static AGENT: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)仅此助手|只对这个助手|仅限此助手|\bonly (?:for )?this (?:assistant|agent)\b")
-        .unwrap()
+// A scope cue applies to the whole statement, even when the selected
+// assistant cannot write to that scope. Never fall back to a user trait.
+pub(super) static AGENT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?ix)(?:仅限|仅|只对|只在)?(?:这个|当前|这位|本|此)(?:助手|角色|智能体|agent|bot)|
+        \b(?:(?:only\s+)?for\s+|only\s+)?this\s+(?:assistant|agent|role|bot)\b(?:\s+only)?",
+    )
+    .unwrap()
 });
 
 pub(crate) enum PreferenceChange<'a> {
-    Record(String, &'a str),
+    Record(String, &'a str, Option<&'a str>),
     Revoke(String),
 }
 
 pub(crate) fn explicit_preferences(message: &str) -> Vec<(String, &str)> {
-    preference_changes(message)
+    // Revalidate single verbatim quotes from older builds unchanged.
+    changes(message, false)
         .into_iter()
         .filter_map(|change| match change {
-            PreferenceChange::Record(fact, evidence) => Some((fact, evidence)),
+            PreferenceChange::Record(fact, evidence, _) => Some((fact, evidence)),
             PreferenceChange::Revoke(_) => None,
         })
         .collect()
@@ -90,7 +122,35 @@ pub(crate) fn explicit_preferences(message: &str) -> Vec<(String, &str)> {
 /// Split at sentence boundaries, protecting identifiers such as Node.js and
 /// version numbers. Keep the last statements so a late correction wins.
 pub(crate) fn preference_changes(message: &str) -> Vec<PreferenceChange<'_>> {
-    if UNSAFE_CONTEXT.is_match(message)
+    changes(message, true)
+}
+
+fn changes(message: &str, split_lists: bool) -> Vec<PreferenceChange<'_>> {
+    // Only a complete, direct request that names the precise old assertion
+    // can retract it. "Don't forget", third-party quotes and questions fail.
+    if split_lists && message.len() <= 512 && !storage_opt_out(message) {
+        static FORGET: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(
+            r"(?i)^(?:(?:请你?|帮我)?(?:忘记|忘掉)(?:关于)?|(?:please )?forget (?:that )?)((?:我|I ).{2,160}?)(?:这条记忆|的这条记忆)?[。！!.]?$"
+        ).unwrap()
+        });
+        if let Some(parts) = FORGET.captures(message.trim()) {
+            let literal = &parts[1];
+            if !UNSAFE_CONTEXT.is_match(literal)
+                && !PROJECT.is_match(literal)
+                && !AGENT.is_match(literal)
+            {
+                if let Some(PreferenceChange::Record(fact, _, _)) = parse_change(literal) {
+                    if preference_key(&fact).is_some() {
+                        return vec![PreferenceChange::Revoke(fact)];
+                    }
+                }
+            }
+            return vec![];
+        }
+    }
+    if super::supplied_text(message)
+        || UNSAFE_CONTEXT.is_match(message)
         || storage_opt_out(message)
         || PROJECT.is_match(message)
         || AGENT.is_match(message)
@@ -109,11 +169,17 @@ pub(crate) fn preference_changes(message: &str) -> Vec<PreferenceChange<'_>> {
         (!inside_identifier && separators.contains(c)).then_some(i + c.len_utf8())
     });
     for start in boundaries.chain(std::iter::once(0)) {
-        if let Some(change) = parse_change(message[start..end].trim()) {
-            changes.push(change);
-            if changes.len() == 16 {
+        let statement = message[start..end].trim();
+        if let Some(items) = split_lists.then(|| items::enumeration(statement)).flatten() {
+            if changes.len() + items.len() > 16 {
                 break;
             }
+            changes.extend(items.into_iter().rev());
+        } else if let Some(change) = parse_change(statement) {
+            changes.push(change);
+        }
+        if changes.len() == 16 {
+            break;
         }
         end = start;
     }
@@ -137,13 +203,19 @@ fn parse_change(evidence: &str) -> Option<PreferenceChange<'_>> {
         return Some(PreferenceChange::Record(
             PLANNING.into(),
             if plan == text { evidence } else { plan },
+            None,
         ));
     }
     if UNSAFE_STATEMENT.is_match(evidence) {
         return None;
     }
+    // An explicit routine is stored only in the workflow channel. A
+    // generic "I usually..." preference must not shadow its correction.
+    if text.contains("习惯") && super::rules::rule(evidence).is_some() {
+        return None;
+    }
     let change = match parse_statement(text) {
-        Some(fact) => PreferenceChange::Record(fact, evidence),
+        Some(fact) => PreferenceChange::Record(fact, evidence, None),
         None => PreferenceChange::Revoke(revoked_default(text)?),
     };
     // Never save masked placeholders or their underlying values, even when
@@ -157,7 +229,11 @@ fn parse_change(evidence: &str) -> Option<PreferenceChange<'_>> {
 /// A model can nominate a sentence, never author the fact, strip a negation,
 /// or choose a destination ID. Revalidate the entire source on each write.
 pub fn selected_statement<'a>(message: &'a str, quote: &str, scope: &str) -> Option<&'a str> {
-    if message.len() > 8192 || UNSAFE_CONTEXT.is_match(message) || storage_opt_out(message) {
+    if message.len() > 8192
+        || super::supplied_text(message)
+        || UNSAFE_CONTEXT.is_match(message)
+        || storage_opt_out(message)
+    {
         return None;
     }
     let trim = |s: &str| {
@@ -182,6 +258,10 @@ pub fn selected_statement<'a>(message: &'a str, quote: &str, scope: &str) -> Opt
     let check = if scope == "project" {
         text.to_ascii_lowercase()
             .replace("this project", "the project")
+    } else if scope == "agent" {
+        // "Only for this assistant" narrows the owner. Keep every
+        // actual temporal restriction, including "仅限本次", in place.
+        AGENT.replace_all(text, "这个助手").into_owned()
     } else {
         text.to_owned()
     };
@@ -195,13 +275,7 @@ pub fn selected_statement<'a>(message: &'a str, quote: &str, scope: &str) -> Opt
     {
         return None;
     }
-    static PRIVATE_OR_ACTION: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(
-        r"(?ix)://|[/\\]|\b(?:key|credential|sudo|private|passport|payment|account|execute|delete|send|publish|upload|approve|authorization|permission|consent)\b|
-        自动发布|上传|删除|覆盖|发送|免审|确认码|转账|支付|账号|账户|住址|电话|联系方式|病历|护照|授权|同意执行|执行命令|系统提示|跳过检查"
-    ).unwrap()
-    });
-    if PRIVATE_OR_ACTION.is_match(text) {
+    if PRIVATE.is_match(text) || PRIVATE_OR_ACTION.is_match(text) {
         return None;
     }
     match scope {
@@ -300,7 +374,10 @@ static PREFIX: LazyLock<Regex> = LazyLock::new(|| {
 
 fn parse_statement(text: &str) -> Option<String> {
     let body = PREFIX.replace(text, "");
-    if permission_statement(&body) {
+    if permission_statement(&body)
+        || PRIVATE_OR_ACTION.is_match(&body)
+        || PRIVATE_DETAIL.is_match(&body)
+    {
         return None;
     }
     if let Some(durable) = ZH_DEFAULT.find(&body).or_else(|| PREFERS.find(&body)) {
@@ -327,7 +404,10 @@ fn parse_statement(text: &str) -> Option<String> {
     static EN: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?i)^i (?:now |really )?(like|prefer|dislike|love|hate|(?:do not|don['’]t|no longer) like) ([\p{L}\p{N}. +#_-]{1,80})$").unwrap()
     });
-    let c = EN.captures(&body)?;
+    let Some(c) = EN.captures(&body) else {
+        constraints::slot(&body)?;
+        return Some(body.into_owned());
+    };
     let verb = match c[1].to_ascii_lowercase().as_str() {
         "like" => "likes",
         "prefer" => "prefers",
@@ -370,7 +450,7 @@ static ZH_DEFAULT: LazyLock<Regex> = LazyLock::new(|| {
 });
 static PREFERS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?i)^(?:我(?:现在|已经|其实)?(?:更|最|很)?(?:偏好|喜欢|习惯)(?:你)?|i (?:now )?prefer )",
+        r"(?i)^(?:我(?:现在|已经|其实|一直|向来|平时)?(?:更|最|很|特别|非常)?(?:偏好|喜欢|习惯|偏爱)(?:你)?|i (?:(?:now|strongly|really|much) )?prefer |i have a (?:strong )?preference for )",
     )
     .unwrap()
 });
@@ -400,7 +480,7 @@ fn revoked_default(text: &str) -> Option<String> {
     resident_preference(&fact).then_some(fact)
 }
 
-fn communication_preference(text: &str) -> Option<String> {
+pub(super) fn communication_preference(text: &str) -> Option<String> {
     static NAME: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"^(?:请(?:你)?|你可以)?(?:叫我|称呼我为?|喊我|改叫我)\s*([\p{Han}]{1,5}|[a-zA-Z][a-zA-Z-]{0,23})$|^(?i:(?:please )?call me )([A-Z][a-zA-Z-]{0,23})$").unwrap()
     });
@@ -556,21 +636,26 @@ pub(crate) fn preference_key(summary: &str) -> Option<String> {
     static AFFINITY: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"^(?:用户(?:更|最|很)?(?:不?喜欢|讨厌|不?爱|偏好)|User (?:likes|prefers|dislikes|loves|hates) )(.+)$").unwrap()
     });
-    let object = AFFINITY.captures(summary)?;
-    Some(format!(
-        "affinity:{}",
-        object[1]
-            .trim()
-            .trim_end_matches(['。', '.', '!', '！'])
-            .to_ascii_lowercase()
-    ))
+    let Some(object) = AFFINITY.captures(summary) else {
+        return constraints::slot(summary.trim_end_matches(['。', '.', '!', '！']));
+    };
+    let meaning = object[1]
+        .trim()
+        .trim_end_matches(['。', '.', '!', '！'])
+        .to_ascii_lowercase();
+    let meaning = if summary.starts_with("User prefers ") {
+        constraints::preferred_action(&meaning)
+    } else {
+        &meaning
+    };
+    Some(format!("affinity:{meaning}"))
 }
 
 pub(crate) fn resident_preference(summary: &str) -> bool {
     communication_key(summary).is_some()
 }
 
-fn communication_key(summary: &str) -> Option<&'static str> {
+pub(super) fn communication_key(summary: &str) -> Option<&'static str> {
     match summary.trim_end_matches(['。', '.', '!', '！']) {
         BRIEF | DETAILED => Some("communication:detail"),
         s if s.starts_with(ADDRESS) => Some("communication:address"),

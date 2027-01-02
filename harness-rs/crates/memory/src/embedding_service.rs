@@ -11,6 +11,8 @@ use super::vector::{VectorIndex, VectorUpsertItem};
 use super::Store;
 use anyhow::{anyhow, Result};
 use std::sync::Arc;
+mod query;
+pub use query::{QueryPermit, QuerySource, QueryVector};
 use tokio::sync::{watch, Mutex, Notify, RwLock};
 use worldbase_protocol::types::MemoryEmbeddingRuntimeConfig;
 
@@ -33,6 +35,7 @@ impl std::error::Error for ObsoleteEmbeddingRequest {}
 
 pub struct MemoryEmbeddingQueue {
     store: Arc<Store>,
+    reader: std::sync::Mutex<std::sync::Weak<query::Grant>>,
     config: watch::Sender<Option<MemoryEmbeddingRuntimeConfig>>,
     last_error: RwLock<Option<String>>,
     notify: Notify,
@@ -44,6 +47,7 @@ impl MemoryEmbeddingQueue {
     pub fn new(store: Arc<Store>) -> Arc<Self> {
         Arc::new(Self {
             store,
+            reader: Default::default(),
             config: watch::Sender::new(None),
             last_error: RwLock::new(None),
             notify: Notify::new(),
@@ -101,6 +105,20 @@ impl MemoryEmbeddingQueue {
         self.provider_for_batch(config, Vec::new())
     }
 
+    fn http_provider(config: &MemoryEmbeddingRuntimeConfig) -> OpenAIEmbeddingProvider {
+        OpenAIEmbeddingProvider::new(
+            &config.provider_id,
+            &config.base_url,
+            &config.api_key,
+            &config.model_id,
+            config.dimensions,
+            config.distance.as_deref(),
+            config.normalized.unwrap_or(false),
+            config.query_prefix.as_deref(),
+            config.document_prefix.as_deref(),
+        )
+    }
+
     fn provider_for_batch(
         &self,
         config: &MemoryEmbeddingRuntimeConfig,
@@ -115,19 +133,9 @@ impl MemoryEmbeddingQueue {
         let registered = registration.borrow().as_ref() == Some(config);
         let store = self.store.clone();
         Arc::new(
-            OpenAIEmbeddingProvider::new(
-                &config.provider_id,
-                &config.base_url,
-                &config.api_key,
-                &config.model_id,
-                config.dimensions,
-                config.distance.as_deref(),
-                config.normalized.unwrap_or(false),
-                config.query_prefix.as_deref(),
-                config.document_prefix.as_deref(),
-            )
-            .with_runtime(self.store.clone(), move || {
+            Self::http_provider(config).with_runtime(self.store.clone(), move || {
                 if !registered
+                    || !store.configured_embeddings_allowed()
                     || !store.embedding_claims_current(&claims)?
                     || registration.has_changed().unwrap_or(true)
                 {
@@ -143,6 +151,9 @@ impl MemoryEmbeddingQueue {
         let Some(config) = self.config().await else {
             return 0;
         };
+        if !self.store.configured_embeddings_allowed() {
+            return 0;
+        }
         match self.drain_batch(&config).await {
             Ok(count) => count,
             Err(error) => {

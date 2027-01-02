@@ -6,6 +6,7 @@ import { computerUsePermissions } from '../../../utils/computer-use-permissions'
 import { createChatAttachmentState } from './attachment-state'
 import { createChatAuthorizationState } from './authorization-state'
 import { createChatConversationNavigation } from './conversation-navigation'
+import { createThreadMemory } from './thread-memory'
 import { createChatConversationStorage } from './conversation-storage'
 import { ensureSharedChatPanelLifecycleBindings } from './lifecycle-bindings'
 import { botWorkspaceId, isBotWorkspaceId } from '../../../../shared/bot-workspace.js'
@@ -633,7 +634,21 @@ export function useChatPanel (props: ChatPanelProps, bindings: UseChatPanelBindi
   watch([currentConversationId, selectedGroupId, selectedAgentId, selectedChannelBindingId], () => {
     nextTeamTurn.value = undefined
   }, { flush: 'sync' })
+  const threadMemory = createThreadMemory({
+    id: currentConversationId,
+    navigation: navigationVersion,
+    eligible: computed(() => {
+      const id = currentConversationId.value
+      return !!window.electronAPI?.conversationMemory && !selectedGroupId.value && !selectedChannelBindingId.value &&
+        !longTermGoalWorkspaceActive.value && !isCompanionThread(id) && !isSideChatId(id) && !isBotWorkspaceId(id)
+    }),
+    streaming: isLoading,
+    reserve: () => preserveNotificationDraft(true),
+    request: (id, mode) => window.electronAPI!.conversationMemory(id, mode),
+    review: id => window.electronAPI!.conversationMemoryReview(id)
+  })
   const senderOptions: ChatMessageSenderOptions = {
+    memoryChanging: () => threadMemory.changing,
     nextTeamTurn,
     t,
     isWorkspaceVisible: bindings.isWorkspaceVisible,
@@ -946,6 +961,7 @@ export function useChatPanel (props: ChatPanelProps, bindings: UseChatPanelBindi
     inputText,
     insertDocumentTag,
     isGroupConversation,
+    threadMemory,
     isLoading,
     isUploadingFiles,
     loadConversation,

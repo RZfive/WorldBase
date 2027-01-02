@@ -118,6 +118,11 @@ type ImageLibraryQuery = import('./shared/image-studio-types.js').ImageLibraryQu
 type ImageLibraryData = import('./shared/image-studio-types.js').ImageLibraryData
 type ImageLibraryFolderCard = import('./shared/image-studio-types.js').ImageLibraryFolderCard
 type MemoryIndexStatus = import('./shared/agent-workspace-types.js').MemoryIndexStatus
+type MemoryPreferences = import('./shared/agent-workspace-types.js').MemoryPreferences
+type MemoryPreferencesUpdate = import('./shared/agent-workspace-types.js').MemoryPreferencesUpdate
+type MemoryLibrary = import('./shared/agent-workspace-types.js').MemoryLibrary
+type ConversationMemoryMode = import('./shared/agent-workspace-types.js').ConversationMemoryMode
+type ConversationMemoryReview = import('./shared/agent-workspace-types.js').ConversationMemoryReview
 
 type MemoryCompactionResult = import('./shared/agent-workspace-types.js').MemoryCompactionResult
 type MemoryCompactionStatus = import('./shared/agent-workspace-types.js').MemoryCompactionStatus
@@ -568,32 +573,7 @@ interface MemorySearchScope {
   scopeId: string
 }
 
-interface MemoryEntry {
-  id: string
-  origin?: 'manual' | 'automatic' | 'tool' | 'legacy'
-  scopeType: AgentMemoryScope
-  scopeId: string
-  memoryType: MemoryType
-  title: string
-  summary: string
-  sourceText?: string
-  details?: string
-  tags: string[]
-  sourceConversationId?: string
-  sourceSessionId?: string
-  sourceMessageIds?: string[]
-  importance: number
-  confidence: number
-  pinned: boolean
-  lastUsedAt?: string
-  createdAt: string
-  updatedAt: string
-  status?: MemoryEntryStatus
-  sensitivity?: MemorySensitivity
-  evidenceCount?: number
-  lastConfirmedAt?: string
-  expiresAt?: string
-}
+type MemoryEntry = import('./shared/agent-workspace-types.js').MemoryEntry
 
 type MemoryEntryStatus = 'active' | 'pending_confirmation' | 'superseded' | 'deleted'
 
@@ -614,6 +594,7 @@ interface ProviderEmbeddingModel {
 
 interface MemoryEmbeddingSettings {
   enabled: boolean
+  cliQueries?: boolean
   providerId?: string
   modelId?: string
 }
@@ -1502,6 +1483,10 @@ interface ElectronAPI extends BrowserControlAPI {
   deleteMemory: (id: string) => Promise<boolean>
   retryMemoryIndex: () => Promise<MemoryIndexStatus>
   getMemoryIndexStatus: () => Promise<MemoryIndexStatus>
+  getMemoryLibrary: (limit: number) => Promise<MemoryLibrary>
+  memoryPreferences: (patch?: MemoryPreferencesUpdate) => Promise<MemoryPreferences>
+  conversationMemory: (conversationId: string, mode?: ConversationMemoryMode) => Promise<ConversationMemoryMode>
+  conversationMemoryReview: (conversationId: string) => Promise<ConversationMemoryReview>
   getMemoryEmbeddingSettings: () => Promise<MemoryEmbeddingSettings>
   saveMemoryEmbeddingSettings: (settings: MemoryEmbeddingSettings) => Promise<MemoryEmbeddingSettings>
   getMemoryCompactionSettings: () => Promise<MemoryCompactionSettings>

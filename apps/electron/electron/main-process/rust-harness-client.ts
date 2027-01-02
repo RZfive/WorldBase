@@ -19,6 +19,7 @@ import type { MCPServerSnapshot, MCPStateSnapshot } from '../../src/main/mcp/mcp
 import type { AIProvidersConfig, ConcreteApiProtocol, MCPServerConfig, ProviderApiProtocol } from '../../src/main/settings/settings-store.js'
 import type { UsageRecordInput } from '../../src/main/settings/usage-store.js'
 import type { HarnessMessageRow } from '../../src/main/settings/chat-history-reconcile.js'
+import type { ConversationMemoryMode, ConversationMemoryReview, MemoryPreferencesUpdate, MemoryLibrary, MemoryPreferences } from '../../src/shared/agent-workspace-types.js'
 import { parseReviewReason, type AgentDefinition, type AgentGroupDefinition, type AuthReviewStatus, type MemoryEmbeddingRuntimeConfig, type MemoryIndexStatus, type MemoryEntry, type MemorySearchScope, type MemoryType } from '../../src/shared/agent-workspace-types.js'
 import type { LocalAgentKind, RoomLocalWorker, RoomLocalWorkerOptions } from '../../src/shared/local-agent-types.js'
 import type { ImageStudioGenerateRequest, ImageStudioTask } from '../../src/shared/image-studio-types.js'
@@ -319,6 +320,9 @@ export interface RustChatOptions {
   memoryScopes?: MemorySearchScope[]
   /** Current user message used for Rust-side memory retrieval. */
   memoryQuery?: string
+  /** Private desktop root. Commit the approved draft and verified work once, at successful completion. */
+  completeMemoryTurn?: boolean
+  folderMemory?: boolean
   /** Per-request embedding config for Rust-side semantic recall. */
   memoryEmbedding?: MemoryEmbeddingRuntimeConfig
   /** Explicit per-run opt-in for OS-level Computer Use tools. */
@@ -1187,6 +1191,8 @@ export class RustHarnessClient {
           ? { ...tool, permission: 'ask' } : tool)
       }
       this.sessionCustomTools.set(sessionId, tools)
+      const completeMemoryTurn = options?.completeMemoryTurn === true && this.localChats.has(sessionId) &&
+        !!options.approvalIntent?.trim() && !isBotWorkspaceId(conversationId)
       const streamId = await this.openStream(sessionId, 'chat.send', {
         conversationId,
         text,
@@ -1232,6 +1238,8 @@ export class RustHarnessClient {
         budgetLimit: normalizeBudgetLimit(options?.budgetLimit),
         memoryScopes: Array.isArray(options?.memoryScopes) ? options.memoryScopes : [],
         memoryQuery: normalizeOptionalString(options?.memoryQuery ?? text),
+        ...(completeMemoryTurn ? { completeMemoryTurn: true } : {}),
+        ...(completeMemoryTurn && options?.folderMemory === true && options.workspaceRoot?.trim() ? { folderMemory: true } : {}),
         ...(memoryEmbedding ? { memoryEmbedding } : {}),
         computerUseEnabled: options?.computerUseEnabled === true,
         crossConversationRecall: options?.crossConversationRecall === true,
@@ -1569,6 +1577,29 @@ export class RustHarnessClient {
     await this.start()
     await this.syncMemoryEmbeddingSettings()
     return await this.request('memory.indexStatus', {}) as unknown as MemoryIndexStatus
+  }
+
+  async getMemoryLibrary (limit: number): Promise<MemoryLibrary> {
+    const value = await this.call<MemoryLibrary>('memory.list', { limit, withInsights: true })
+    return {
+      entries: Array.isArray(value.entries) ? value.entries : [],
+      insights: Array.isArray(value.insights) ? value.insights : [],
+      insightsPartial: value.insightsPartial === true
+    }
+  }
+
+  async memoryPreferences (patch: MemoryPreferencesUpdate = {}): Promise<MemoryPreferences> {
+    return this.call<MemoryPreferences>('memory.preferences', { ...patch })
+  }
+
+  async conversationMemory (conversationId: string, mode?: ConversationMemoryMode): Promise<ConversationMemoryMode> {
+    const result = await this.call<{ mode: ConversationMemoryMode }>('memory.conversation', { conversationId, mode })
+    return result.mode
+  }
+
+  async conversationMemoryReview (conversationId: string): Promise<ConversationMemoryReview> {
+    const result = await this.call<{ review: ConversationMemoryReview }>('memory.conversation', { conversationId, withReview: true })
+    return result.review
   }
 
   async listMemory (options: { query?: string; scopes?: MemorySearchScope[]; memoryTypes?: MemoryType[]; limit?: number; forCompaction?: boolean } = {}): Promise<MemoryEntry[]> {

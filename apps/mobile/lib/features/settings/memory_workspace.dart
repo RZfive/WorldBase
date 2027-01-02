@@ -9,6 +9,8 @@ import '../../core/memory_compaction.dart';
 import '../../core/providers.dart';
 import '../../core/workbench.dart';
 import 'memory_entry.dart';
+import 'memory_controls.dart';
+import 'memory_reflections.dart';
 
 class MemoryWorkspace extends ConsumerStatefulWidget {
   const MemoryWorkspace({
@@ -34,6 +36,10 @@ class _MemoryWorkspaceState extends ConsumerState<MemoryWorkspace> {
   int _limit = _pageSize;
   String _filter = 'all';
   List<WorkspaceMemoryEntry>? _entries;
+  List<MemoryInsight> _insights = const [];
+  bool _firstLoad = true;
+  bool _overviewPartial = false;
+  Map<String, dynamic>? _preferences;
   Map<String, dynamic>? _index;
   bool _more = false;
   bool _loading = true;
@@ -62,6 +68,7 @@ class _MemoryWorkspaceState extends ConsumerState<MemoryWorkspace> {
     // A previous reply must never replace the next search during debounce.
     _generation++;
     setState(() {
+      if (_filter == 'overview' && text.trim().isNotEmpty) _filter = 'all';
       _limit = _pageSize;
       _entries = null;
       _more = false;
@@ -82,6 +89,14 @@ class _MemoryWorkspaceState extends ConsumerState<MemoryWorkspace> {
   Future<void> _readIndex() async {
     final request = ++_indexRequest;
     Map<String, dynamic>? status;
+    try {
+      final prefs = await widget.client.memoryPreferences();
+      if (mounted && request == _indexRequest) {
+        setState(() => _preferences = prefs);
+      }
+    } catch (_) {
+      // Older hosts can still display and edit the catalog.
+    }
     try {
       status = await widget.client.memoryIndexStatus();
     } catch (_) {
@@ -105,23 +120,41 @@ class _MemoryWorkspaceState extends ConsumerState<MemoryWorkspace> {
     try {
       // memory.list has a limit but no cursor. Ask for one extra row so
       // filtered counts never claim to cover more than the loaded window.
-      final results = await widget.client.listWorkspaceMemories(
+      final library = await widget.client.memoryLibrary(
         query: query.isEmpty ? null : query,
         limit: _limit + 1,
       );
       if (!mounted || version != _generation) return;
+      final results = library.entries;
       setState(() {
         _more = results.length > _limit;
         _entries = results
             .take(_limit)
             .where((e) => e.status != 'deleted')
             .toList();
+        final visible = _entries!.map((e) => e.id).toSet();
+        _insights = library.insights
+            .where(
+              (i) =>
+                  i.sources.isNotEmpty &&
+                  i.sources.every(
+                    (e) => visible.contains(e.id) && e.inactiveReason == null,
+                  ),
+            )
+            .toList();
+        _overviewPartial = library.partial;
+        if (_firstLoad && _insights.isNotEmpty && query.isEmpty) {
+          _filter = 'overview';
+        }
+        _firstLoad = false;
+        if (_filter == 'overview' && _insights.isEmpty) _filter = 'all';
         _loading = false;
       });
     } catch (_) {
       if (!mounted || version != _generation) return;
       setState(() {
         _entries = null;
+        _insights = const [];
         _more = false;
         _loading = false;
         _failed = true;
@@ -325,6 +358,8 @@ class _MemoryWorkspaceState extends ConsumerState<MemoryWorkspace> {
   }
 
   String get _indexLabel {
+    final method = memoryMethodLabel(_preferences);
+    if (method != null) return method;
     if (_index == null) return '正在检查检索状态';
     final docs = _index?['documents'];
     final counts = docs is Map && docs['total'] is num && docs['indexed'] is num
@@ -382,18 +417,30 @@ class _MemoryWorkspaceState extends ConsumerState<MemoryWorkspace> {
     'all' => true,
     'pinned' => entry.pinned,
     'inactive' => entry.inactiveReason != null,
+    'workflow' => entry.memoryType == 'step',
+    'learning' => entry.observation == '观察中' && entry.inactiveReason == null,
     _ => entry.scopeType == _filter,
   };
 
   Widget _header(DawnPalette p) {
     final entries = _entries ?? const <WorkspaceMemoryEntry>[];
+    final lessons = MemoryReflection.read(_preferences, widget.scopeNames);
     final filters = {
+      if (_insights.isNotEmpty && _query.text.trim().isEmpty)
+        'overview': '当前记忆',
       'all': _entries == null
           ? '全部'
           : '全部 ${entries.length}${_more ? '+' : ''}',
       'pinned': '已置顶',
       'user': '个人',
       'agent': '助手',
+      if (_filter == 'workflow' || entries.any((e) => e.memoryType == 'step'))
+        'workflow': '流程',
+      if (_filter == 'learning' ||
+          entries.any(
+            (e) => e.observation == '观察中' && e.inactiveReason == null,
+          ))
+        'learning': '观察中',
       if (_filter == 'inactive' || entries.any((e) => e.inactiveReason != null))
         'inactive': '暂不使用',
       for (final key in ['project', 'group', 'channel'])
@@ -415,6 +462,27 @@ class _MemoryWorkspaceState extends ConsumerState<MemoryWorkspace> {
                   fontWeight: FontWeight.w600,
                   color: p.ink,
                 ),
+              ),
+            ),
+            WorkbenchButton(
+              label: '记忆与学习',
+              onTap: () async {
+                FocusScope.of(context).unfocus();
+                await showWorkbenchForm<void>(
+                  context: context,
+                  builder: (_) => MemoryControls(
+                    client: widget.client,
+                    changed: (v) {
+                      if (mounted) setState(() => _preferences = v);
+                    },
+                  ),
+                );
+                if (mounted) await _readIndex();
+              },
+              child: Icon(
+                CupertinoIcons.slider_horizontal_3,
+                color: p.indigo,
+                size: 20,
               ),
             ),
             WorkbenchButton(
@@ -519,7 +587,46 @@ class _MemoryWorkspaceState extends ConsumerState<MemoryWorkspace> {
             ],
           ),
         ),
-        if (_more)
+        if (lessons.isNotEmpty &&
+            _query.text.trim().isEmpty &&
+            (_filter == 'all' || _filter == 'overview'))
+          MemoryReflectionCard(
+            items: lessons,
+            enabled:
+                _preferences?['useMemory'] == true &&
+                _preferences?['learnWorkflows'] == true,
+            onDismiss: _saving
+                ? null
+                : (key) => _saveChange(() async {
+                    final updated = await widget.client.memoryPreferences(
+                      key == null
+                          ? {'clearReflections': true}
+                          : {'dismissReflection': key},
+                    );
+                    if (mounted) {
+                      _indexRequest++;
+                      setState(() => _preferences = updated);
+                    }
+                    final remaining = MemoryReflection.read(
+                      updated,
+                      widget.scopeNames,
+                    );
+                    return key == null
+                        ? remaining.isEmpty
+                        : remaining.every((e) => e.id != key);
+                  }),
+          ),
+        if (_filter == 'overview')
+          Padding(
+            padding: const EdgeInsets.only(bottom: 10),
+            child: Text(
+              _overviewPartial || _more
+                  ? '仅汇总部分记录。可在全部中继续载入。'
+                  : '按当前有效的记录归纳，轻点查看依据和修订。',
+              style: TextStyle(color: p.ink2, fontSize: 13),
+            ),
+          ),
+        if (_more && _filter != 'overview')
           Padding(
             padding: const EdgeInsets.only(bottom: 10),
             child: Text(
@@ -602,14 +709,26 @@ class _MemoryWorkspaceState extends ConsumerState<MemoryWorkspace> {
     final p = DawnPalette.of(context);
     final visible =
         _entries?.where(_matches).toList() ?? const <WorkspaceMemoryEntry>[];
+    final overview = _filter == 'overview';
+    final length = overview ? _insights.length : visible.length;
     return ListView.builder(
       controller: _scroll,
       keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
       padding: const EdgeInsets.fromLTRB(16, 0, 16, 22),
-      itemCount: visible.length + 2,
+      itemCount: length + 2,
       itemBuilder: (context, i) {
         if (i == 0) return _header(p);
-        if (i > visible.length) return _end(p, visible.isEmpty);
+        if (i > length) return _end(p, length == 0);
+        if (overview) {
+          final item = _insights[i - 1];
+          final source = item.sources.first;
+          return MemoryInsightTile(
+            key: ValueKey('insight-${source.id}'),
+            view: item,
+            scopeName: widget.scopeNames[(source.scopeType, source.scopeId)],
+            open: _saving ? null : _inspect,
+          );
+        }
         final entry = visible[i - 1];
         return MemoryTile(
           key: ValueKey(entry.id),

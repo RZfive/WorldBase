@@ -132,6 +132,7 @@ export interface ChatMessageSenderOptions {
   activeProviderId: Ref<string>
   selectedModel: Ref<string>
   isLoading: Readonly<Ref<boolean>>
+  memoryChanging?: () => boolean
   shouldUseConversationProviderOverride: Readonly<Ref<boolean>>
   currentModelLabel: Readonly<Ref<string>>
   isDeletingConversation: (conversationId: string | null) => boolean
@@ -312,7 +313,8 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
     content: t('chatUi.stoppedMessage')
   })
   const getNoResponseText = () => t('chatUi.noResponse')
-  const isSendBlocked = () => isLoading.value || isUploadingFiles.value || isDeletingConversation(currentConversationId.value)
+  const isSendBlocked = () => isLoading.value || isUploadingFiles.value || options.memoryChanging?.() ||
+    isDeletingConversation(currentConversationId.value)
 
   const persistCodingState = (convId: string): void => {
     if (mainThread) return
@@ -1018,8 +1020,10 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
           }
         })
 
+        let releaseTerminalWait: (() => void) | undefined
         activeStreamStops.set(sessionId, () => finishStream({ type: 'stopped' }))
         activeCleanups.set(sessionId, () => {
+          releaseTerminalWait?.()
           cleanup()
           clearPendingStreamFlush()
           clearPendingStreamSave()
@@ -1088,6 +1092,18 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
           ...surfaceArgs
         )
 
+        // The invoke reply can overtake the last stream events. Leave the
+        // listener alive for the terminal frame, which carries the final text.
+        // Bound the wait if the channel closes without delivering the frame.
+        if (result?.terminalEventSent && ownsStream()) {
+          await new Promise<void>(resolve => {
+            const timer = window.setTimeout(resolve, 5000)
+            releaseTerminalWait = () => {
+              window.clearTimeout(timer)
+              resolve()
+            }
+          })
+        }
         if (!ownsStream()) return
         for (const reply of result?.roomReplies?.slice(roomReplyCount) || []) appendRoomReply(reply)
         finishStream()

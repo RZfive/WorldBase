@@ -1542,6 +1542,74 @@ class ScheduleEntry {
   };
 }
 
+class MemoryInsight {
+  const MemoryInsight(this.category, this.basis, this.summary, this.sources);
+  final String category;
+  final String basis;
+  final String summary;
+  final List<WorkspaceMemoryEntry> sources;
+
+  static MemoryInsight? parse(
+    Map data,
+    Map<String, WorkspaceMemoryEntry> records,
+  ) {
+    final ids = data['entryIds'];
+    final summary = data['summary'];
+    if (ids is! List ||
+        ids.isEmpty ||
+        summary is! String ||
+        summary.trim().isEmpty) {
+      return null;
+    }
+    final sources = <WorkspaceMemoryEntry>[];
+    for (final id in ids) {
+      final entry = records[id];
+      if (entry == null ||
+          entry.scopeType != data['scopeType'] ||
+          entry.scopeId != data['scopeId'] ||
+          entry.status != 'active' ||
+          entry.needsRepair) {
+        return null;
+      }
+      sources.add(entry);
+    }
+    return MemoryInsight(
+      data['category'] as String,
+      data['basis'] as String,
+      summary,
+      sources,
+    );
+  }
+}
+
+class MemoryLibrary {
+  const MemoryLibrary(
+    this.entries, {
+    this.insights = const [],
+    this.partial = false,
+  });
+  final List<WorkspaceMemoryEntry> entries;
+  final List<MemoryInsight> insights;
+  final bool partial;
+
+  factory MemoryLibrary.fromMap(Map data) {
+    final entries = (data['entries'] as List? ?? const [])
+        .whereType<Map>()
+        .map(WorkspaceMemoryEntry.fromMap)
+        .toList();
+    final records = {for (final entry in entries) entry.id: entry};
+    return MemoryLibrary(
+      entries,
+      insights: (data['insights'] as List? ?? const [])
+          .whereType<Map>()
+          .map((m) => MemoryInsight.parse(m, records))
+          .whereType<MemoryInsight>()
+          .toList(),
+      partial: data['insightsPartial'] == true,
+    );
+  }
+}
+
 /// Agent 工作区记忆条目（对齐 protocol::WorkspaceMemoryEntry，camelCase）。
 /// 手动新建时桌面端默认落在 `user:local-user` 作用域，这里保持一致。
 class WorkspaceMemoryEntry {
@@ -1554,6 +1622,7 @@ class WorkspaceMemoryEntry {
     required this.summary,
     this.details,
     this.sourceText,
+    this.sourcePredicate,
     this.sourceConversationId,
     this.sourceSessionId,
     this.sourceMessageIds = const [],
@@ -1565,6 +1634,7 @@ class WorkspaceMemoryEntry {
     this.needsRepair = false,
     this.origin,
     this.evidenceCount,
+    this.revision = 1,
     this.lastConfirmedAt,
     this.expiresAt,
     this.lastUsedAt,
@@ -1580,6 +1650,7 @@ class WorkspaceMemoryEntry {
   final String summary;
   final String? details;
   final String? sourceText;
+  final String? sourcePredicate;
   final String? sourceConversationId;
   final String? sourceSessionId;
   final List<String> sourceMessageIds;
@@ -1591,6 +1662,7 @@ class WorkspaceMemoryEntry {
   final bool needsRepair;
   final String? origin;
   final int? evidenceCount;
+  final int revision;
   final String? lastConfirmedAt;
   final String? expiresAt;
   final String? lastUsedAt;
@@ -1608,6 +1680,7 @@ class WorkspaceMemoryEntry {
       summary: j['summary'] as String? ?? '',
       details: j['details'] as String?,
       sourceText: j['sourceText'] as String?,
+      sourcePredicate: j['sourcePredicate'] as String?,
       sourceConversationId: j['sourceConversationId'] as String?,
       sourceSessionId: j['sourceSessionId'] as String?,
       sourceMessageIds:
@@ -1621,6 +1694,7 @@ class WorkspaceMemoryEntry {
       needsRepair: j['needsRepair'] == true,
       origin: j['origin'] as String?,
       evidenceCount: (j['evidenceCount'] as num?)?.toInt(),
+      revision: (j['revision'] as num?)?.toInt() ?? 1,
       lastConfirmedAt: j['lastConfirmedAt'] as String?,
       expiresAt: j['expiresAt'] as String?,
       lastUsedAt: j['lastUsedAt'] as String?,
@@ -1638,6 +1712,7 @@ class WorkspaceMemoryEntry {
     'summary': summary,
     if (details != null && details!.trim().isNotEmpty) 'details': details,
     'sourceText': ?sourceText,
+    'sourcePredicate': ?sourcePredicate,
     'sourceConversationId': ?sourceConversationId,
     'sourceSessionId': ?sourceSessionId,
     if (sourceMessageIds.isNotEmpty) 'sourceMessageIds': sourceMessageIds,
@@ -2527,10 +2602,12 @@ class HarnessClient {
   Future<ConversationMeta> createConversation(
     String title, {
     String? agentId,
+    String memoryMode = 'normal',
   }) async {
     final result = await call('conversation.create', {
       'title': title,
       'agentId': ?agentId,
+      if (memoryMode != 'normal') 'memoryMode': memoryMode,
     });
     return ConversationMeta.fromJson((result as Map).cast<String, dynamic>());
   }
@@ -3444,6 +3521,42 @@ class HarnessClient {
   Future<void> deleteMemory(int id) => call('memory.delete', {'id': id});
 
   // ---------- 记忆工作台（对齐 Electron memory.list/save/pin/...） ----------
+
+  Future<MemoryLibrary> memoryLibrary({String? query, int limit = 200}) async {
+    final result = await call('memory.list', {
+      if (query != null && query.trim().isNotEmpty) 'query': query.trim(),
+      'limit': limit,
+      'withInsights': query == null || query.trim().isEmpty,
+    });
+    return MemoryLibrary.fromMap(result ?? const {});
+  }
+
+  Future<Map<String, dynamic>> memoryPreferences([
+    Map<String, dynamic> patch = const {},
+  ]) async {
+    final result = await call('memory.preferences', patch);
+    if (result?['device'] is! Map) {
+      throw const FormatException('invalid memory preferences');
+    }
+    return Map<String, dynamic>.from(result!);
+  }
+
+  Future<Map<String, dynamic>?> conversationMemoryReview(String id) async {
+    final result = await call('memory.conversation', {
+      'conversationId': id,
+      'withReview': true,
+    });
+    final data = result?['review'];
+    return data is Map ? Map<String, dynamic>.from(data) : null;
+  }
+
+  Future<String> conversationMemory(String id, {String? mode}) async {
+    final result = await call('memory.conversation', {
+      'conversationId': id,
+      'mode': ?mode,
+    });
+    return result?['mode'] as String;
+  }
 
   /// 工作台记忆列表；空 scopes 在 Rust `memory.list` 语义下不过滤作用域。
   Future<List<WorkspaceMemoryEntry>> listWorkspaceMemories({

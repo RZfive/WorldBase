@@ -27,6 +27,73 @@ fn lookup(store: &Store, text: &str) -> Vec<String> {
 }
 
 #[test]
+fn a_reverse_lookup_selects_only_named_contacts_before_the_limit() {
+    let s = Store::open(Path::new(":memory:")).unwrap();
+    for (id, text) in [
+        ("red", "联系人「红竹」的电话是 13912340001"),
+        ("blue", "青莲的电子邮箱是 blue@example.org"),
+        ("blueprint", "联系人「青莲台」的邮箱是 newer@example.org"),
+        ("ann", "Ann — contact ann.work@example.org"),
+        ("anne", "Anne — contact 13912340006"),
+        ("elsewhere", "Enterprise desk, ann@example.org"),
+        ("longer", "「青莲的同事」的电话 13912340009"),
+        ("hyphen", "Ann-Marie — contact boss@example.org"),
+        (
+            "compound",
+            "Marketing 「Ann Lee」 contact sales@example.org",
+        ),
+    ] {
+        s.save_workspace_memory(&record(id, "fixture", text))
+            .unwrap();
+    }
+    for i in 0..140 {
+        let mut e = record(
+            &format!("other{i}"),
+            "fixture",
+            &format!("同事的电话 1390000{i:04}"),
+        );
+        e.pinned = true;
+        s.save_workspace_memory(&e).unwrap();
+    }
+    for (question, mut wanted) in [
+        ("给出「红竹」的电话", vec!["red"]),
+        ("依次给出「红竹」和「青莲」的联系方式", vec!["blue", "red"]),
+        (
+            "“青莲”的邮箱和「红竹」的手机号分别是什么？",
+            vec!["blue", "red"],
+        ),
+        ("\"Ann\"'s email address?", vec!["ann"]),
+        ("Phone number for \"ANNE\"?", vec!["anne"]),
+        ("列出「红松」的电话", vec![]),
+        ("Email for \"Enterprise Key\"?", vec![]),
+        (
+            "Contact details for \"Ann\" and \"Anne\"?",
+            vec!["ann", "anne"],
+        ),
+        ("告诉我「青莲」的邮箱，没有记录就说“未知”", vec!["blue"]),
+    ] {
+        let options: WorkspaceMemorySearchOptions = serde_json::from_value(json!({
+            "scopes":[{"scopeType":"user","scopeId":"fixture"}],"query":question,"limit":10
+        }))
+        .unwrap();
+        let mut actual = lookup(&s, question);
+        actual.sort();
+        wanted.sort();
+        assert_eq!(actual, wanted, "{question}");
+        let mut injected: Vec<_> = s
+            .recall_for_prompt(&options)
+            .unwrap()
+            .into_iter()
+            .map(|r| r.id)
+            .collect();
+        injected.sort();
+        assert_eq!(injected, wanted, "prompt: {question}");
+    }
+    assert!(!lookup(&s, "列出电话，格式用「CSV」").is_empty());
+    assert!(!lookup(&s, "列出所有电话").is_empty());
+}
+
+#[test]
 fn same_redacted_vector_different_people_across_restart_and_switches() {
     let root = std::env::temp_dir().join(format!("identity-{}", uuid::Uuid::new_v4()));
     let path = root.join("app.sqlite");
@@ -192,4 +259,153 @@ fn generated_title_cannot_leak_part_of_the_original_contact() {
     s.protect_embedding_inputs(&mut docs).unwrap();
     assert!(!docs[0].contains("newcontact"));
     assert!(docs[0].contains("[REDACTED_email]"));
+}
+
+#[test]
+fn a_nearby_person_is_not_a_reason_to_include_their_unrelated_message() {
+    let s = Store::open(Path::new(":memory:")).unwrap();
+    for (id, text) in [
+        ("prev", "Wei: I just adopted a new kitten."),
+        ("wanted", "Ana: I migrated the dashboard yesterday."),
+        ("next", "Wei: I am still planning my vacation."),
+    ] {
+        let mut e = record(id, "fixture", text);
+        e.source_conversation_id = Some("chat".into());
+        s.save_workspace_memory(&e).unwrap();
+    }
+    assert_eq!(
+        lookup(&s, "When did Ana migrate the dashboard?"),
+        ["wanted"]
+    );
+}
+
+#[test]
+fn names_and_times_follow_the_speaker_without_merging_quotes() {
+    let s = Store::open(Path::new(":memory:")).unwrap();
+    for (id, text, chat, scope) in [
+        ("wrong-month", "阿琼：明天我会做蓝鲸迁移。", "c", "fixture"),
+        (
+            "target",
+            "小李：我上周做了蓝鲸迁移。你们上线了吗？",
+            "c",
+            "fixture",
+        ),
+        ("follow", "阿琼：你用了什么方式？", "c", "fixture"),
+        ("extra", "小李：我先在空闲主机试过。", "c", "fixture"),
+        ("hidden", "小李：我昨天验收了蓝鲸迁移。", "c", "other"),
+        ("wrong", "小李：蓝鲸迁移什么时候做？", "new", "fixture"),
+        (
+            "aside",
+            "小宋：联系 private32@example.org。",
+            "new",
+            "fixture",
+        ),
+    ] {
+        let mut e = record(id, scope, text);
+        e.source_conversation_id = Some(chat.into());
+        s.save_workspace_memory(&e).unwrap();
+    }
+    let hits = lookup(&s, "小李什么时候做的蓝鲸迁移？");
+    assert_eq!(hits[0], "target", "{hits:?}");
+    assert!(!hits
+        .iter()
+        .any(|x| x == "hidden" || x == "aside" || x == "follow"));
+    assert_eq!(
+        s.get_workspace_memory("target").unwrap().unwrap().summary,
+        "小李：我上周做了蓝鲸迁移。你们上线了吗？"
+    );
+    assert_eq!(lookup(&s, "private32@example.org"), ["aside"]);
+}
+
+#[test]
+fn a_name_match_cannot_cross_a_source_boundary_or_replace_a_first_hand_account() {
+    let s = Store::open(Path::new(":memory:")).unwrap();
+    for (id, body, chat) in [
+        (
+            "past",
+            "Mia Chen: I bought a new bicycle last Tuesday.",
+            "a",
+        ),
+        ("follow", "Lin: Did you pay in cash?", "a"),
+        ("aside", "Mia Chen: I paid by card.", "a"),
+        (
+            "question",
+            "Mia Chen: Are you going to buy the bicycle?",
+            "b",
+        ),
+        ("other", "Lin: I bought the bicycle yesterday.", "b"),
+        (
+            "hidden",
+            "Mia Chen: My number is private33@example.org.",
+            "b",
+        ),
+    ] {
+        let mut e = record(id, "fixture", body);
+        e.source_conversation_id = Some(chat.into());
+        s.save_workspace_memory(&e).unwrap();
+    }
+    let ids = lookup(&s, "When did Mia Chen buy the bicycle?");
+    assert_eq!(ids[0], "past", "{ids:?}");
+    assert!(!ids.iter().any(|id| id == "hidden"));
+    assert!(lookup(&s, "How can I reach Mia Chen?").contains(&"hidden".into()));
+    assert_eq!(lookup(&s, "private33@example.org"), ["hidden"]);
+}
+
+#[test]
+fn an_address_is_not_an_extra_match_for_a_topic_with_the_same_spelling() {
+    let s = Store::open(Path::new(":memory:")).unwrap();
+    for (id, body) in [
+        ("public", "Mia: I started a second bicycle shop."),
+        ("contact", "Mia: My email is bicycle@example.org."),
+    ] {
+        let mut e = record(id, "fixture", body);
+        e.source_conversation_id = Some("chat".into());
+        s.save_workspace_memory(&e).unwrap();
+    }
+    assert_eq!(lookup(&s, "Mia bicycle"), ["public"]);
+    assert!(lookup(&s, "Mia email").contains(&"contact".into()));
+    assert_eq!(lookup(&s, "bicycle@example.org"), ["contact"]);
+}
+
+#[test]
+fn a_matching_speaker_does_not_pull_in_an_unrelated_contact() {
+    let store = Store::open(Path::new(":memory:")).unwrap();
+    for (id, summary) in [
+        ("request", "Ava: Which cloud region hosts the dashboard?"),
+        (
+            "other",
+            "Lin: Use owner+east@example.org to file a request.",
+        ),
+    ] {
+        let mut e = record(id, "fixture", summary);
+        e.source_conversation_id = Some("same".into());
+        store.save_workspace_memory(&e).unwrap();
+    }
+    assert_eq!(lookup(&store, "Ava dashboard"), ["request"]);
+    assert_eq!(lookup(&store, "owner+east@example.org"), ["other"]);
+    assert!(lookup(&store, "owner+west@example.org").is_empty());
+}
+
+#[test]
+fn a_first_hand_statement_can_end_in_a_separate_question() {
+    let store = Store::open(Path::new(":memory:")).unwrap();
+    for (id, summary) in [
+        (
+            "fact",
+            "Rui: I migrated the dashboard on Friday. When is the review?",
+        ),
+        ("idea", "Rui: Should I migrate the dashboard?"),
+        (
+            "other",
+            "Sam: I migrated the dashboard. When is the review?",
+        ),
+    ] {
+        let mut e = record(id, "fixture", summary);
+        e.source_conversation_id = Some(id.into());
+        store.save_workspace_memory(&e).unwrap();
+    }
+    let ids = lookup(&store, "Rui dashboard");
+    assert_eq!(ids.len(), 3);
+    assert_eq!(ids[0], "fact");
+    assert_eq!(lookup(&store, "Sam dashboard")[0], "other");
 }

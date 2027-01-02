@@ -990,3 +990,20 @@ test('coding checkpoints keep the same UTF-8 suffix budget without serializing d
   assert.deepEqual(capCodingDiffState({ ...diff, files: [file, other] }, bytes), { ...diff, files: [other] })
   assert.equal(changes.length, 4000)
 })
+
+test('memory folder labels match only requested scopes from the loaded local catalog', async t => {
+  const { store, dir } = await workerFixture(t)
+  const workspaceRootPath = '/Users/local/Projects/Notebook'
+  const id = 'folder-phbpiegnnkahfocpfjfcdcgidbgdhnkd'
+  try {
+    await store.save({ ...record('remote'), workspaceRootPath, channelBindingId: 'inbox' })
+    assert.deepEqual(await store.memoryFolderNames([id]), {})
+    await store.save({ ...record('alpha'), workspaceRootPath, workspaceRootName: '/not/the/folder' })
+    assert.deepEqual(await store.memoryFolderNames(['another-folder']), {})
+    assert.deepEqual(await store.memoryFolderNames([id]), { [id]: 'Notebook' })
+    // A cold lookup must not load the catalog or the transcript.
+    assert.deepEqual(new ChatHistoryStorage(dir).memoryFolderNames([id]), {})
+    await store.delete('alpha')
+    assert.deepEqual(await store.memoryFolderNames([id]), {})
+  } finally { await store.dispose() }
+})

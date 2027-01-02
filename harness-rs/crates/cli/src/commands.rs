@@ -177,6 +177,12 @@ pub const ALL: &[Command] = &[
         "列出受管项目，当前工作目录保持不变。",
     ),
     cmd(
+        "/memories",
+        "",
+        "查看或更改本会话记忆",
+        "查看可用范围。用 on、read-only、off 选择读写、只读或关闭。",
+    ),
+    cmd(
         "/memory",
         "",
         "搜索长期记忆",
@@ -258,6 +264,24 @@ const SUB: &[Command] = &[
         "",
         "创建外部配置模板",
         "确认文件位置后创建 providers.json，不覆盖已有配置。",
+    ),
+    cmd(
+        "/memories on",
+        "",
+        "允许读写记忆",
+        "仅本会话生效，保留全局限制。",
+    ),
+    cmd(
+        "/memories read-only",
+        "",
+        "只读记忆",
+        "可使用已有记忆，不从本会话学习。",
+    ),
+    cmd(
+        "/memories off",
+        "",
+        "关闭本会话记忆",
+        "不读取或更新记忆，本地对话仍保留。",
     ),
     cmd(
         "/plan on",
@@ -503,6 +527,9 @@ mod tests {
             ("/clear", "/clear"),
             ("/清空", "/clear"),
             ("/co", "/connect"),
+            ("/memory", "/memory"),
+            ("/memories", "/memories"),
+            ("/memories re", "/memories read-only"),
             ("/ca", "/capabilities"),
             ("/n", "/new"),
             ("/nex", "/next"),

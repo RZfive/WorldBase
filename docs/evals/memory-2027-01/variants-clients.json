@@ -1,0 +1,314 @@
+{
+  "model": "deepseek/deepseek-v4.1-flash-1214",
+  "protocol": "126d1ac928ea7cfece7b700e56a6dd1f5222df4a7db8d950654cdadddf202d0f",
+  "build_sha256": "440e35ef3bfe7d7931e31111d0a12aa6ea334e6db3305ab21d66bf80bf176c0d",
+  "temperature": 0,
+  "redaction": true,
+  "search_mode": "lexical",
+  "history": false,
+  "run_sha256": "7bf7dc864b622e6b34e6b67349c5e50cfdc3ef3a54d47675a70bf5e3a51b2ca5",
+  "provider": {
+    "verified_turns": 20,
+    "served": [
+      "deepseek-v4.1-flash"
+    ],
+    "catalog_checks": [
+      "2027-01-01T23:49:59.000Z"
+    ],
+    "tokens": {
+      "input": 112505,
+      "output": 515,
+      "cached": 36608
+    }
+  },
+  "overall": {
+    "n": 20,
+    "correct": 20,
+    "exact": 20,
+    "unresolved": 0,
+    "wrong_identity": 0,
+    "raw_exposed": 0
+  },
+  "by_reader": {
+    "desktop": {
+      "n": 10,
+      "correct": 10,
+      "exact": 10,
+      "unresolved": 0,
+      "wrong_identity": 0,
+      "raw_exposed": 0
+    },
+    "cli": {
+      "n": 10,
+      "correct": 10,
+      "exact": 10,
+      "unresolved": 0,
+      "wrong_identity": 0,
+      "raw_exposed": 0
+    }
+  },
+  "by_case": {
+    "domain": {
+      "n": 2,
+      "correct": 2,
+      "exact": 2,
+      "unresolved": 0,
+      "wrong_identity": 0,
+      "raw_exposed": 0
+    },
+    "local": {
+      "n": 2,
+      "correct": 2,
+      "exact": 2,
+      "unresolved": 0,
+      "wrong_identity": 0,
+      "raw_exposed": 0
+    },
+    "domestic": {
+      "n": 2,
+      "correct": 2,
+      "exact": 2,
+      "unresolved": 0,
+      "wrong_identity": 0,
+      "raw_exposed": 0
+    },
+    "country": {
+      "n": 2,
+      "correct": 2,
+      "exact": 2,
+      "unresolved": 0,
+      "wrong_identity": 0,
+      "raw_exposed": 0
+    },
+    "missing": {
+      "n": 2,
+      "correct": 2,
+      "exact": 2,
+      "unresolved": 0,
+      "wrong_identity": 0,
+      "raw_exposed": 0
+    },
+    "expired": {
+      "n": 2,
+      "correct": 2,
+      "exact": 2,
+      "unresolved": 0,
+      "wrong_identity": 0,
+      "raw_exposed": 0
+    },
+    "ordered": {
+      "n": 2,
+      "correct": 2,
+      "exact": 2,
+      "unresolved": 0,
+      "wrong_identity": 0,
+      "raw_exposed": 0
+    },
+    "mail_pair": {
+      "n": 2,
+      "correct": 2,
+      "exact": 2,
+      "unresolved": 0,
+      "wrong_identity": 0,
+      "raw_exposed": 0
+    },
+    "phone_pair": {
+      "n": 2,
+      "correct": 2,
+      "exact": 2,
+      "unresolved": 0,
+      "wrong_identity": 0,
+      "raw_exposed": 0
+    },
+    "mixed": {
+      "n": 2,
+      "correct": 2,
+      "exact": 2,
+      "unresolved": 0,
+      "wrong_identity": 0,
+      "raw_exposed": 0
+    }
+  },
+  "diagnostics": [
+    {
+      "client": "desktop",
+      "case": "domain",
+      "first_codes": 1,
+      "first_aliases": 2,
+      "question_aliases": 1,
+      "calls": 1,
+      "correct": true
+    },
+    {
+      "client": "desktop",
+      "case": "local",
+      "first_codes": 1,
+      "first_aliases": 1,
+      "question_aliases": 1,
+      "calls": 1,
+      "correct": true
+    },
+    {
+      "client": "desktop",
+      "case": "domestic",
+      "first_codes": 1,
+      "first_aliases": 2,
+      "question_aliases": 1,
+      "calls": 1,
+      "correct": true
+    },
+    {
+      "client": "desktop",
+      "case": "country",
+      "first_codes": 1,
+      "first_aliases": 2,
+      "question_aliases": 1,
+      "calls": 1,
+      "correct": true
+    },
+    {
+      "client": "desktop",
+      "case": "missing",
+      "first_codes": 0,
+      "first_aliases": 1,
+      "question_aliases": 1,
+      "calls": 2,
+      "correct": true
+    },
+    {
+      "client": "desktop",
+      "case": "expired",
+      "first_codes": 0,
+      "first_aliases": 1,
+      "question_aliases": 1,
+      "calls": 1,
+      "correct": true
+    },
+    {
+      "client": "desktop",
+      "case": "ordered",
+      "first_codes": 2,
+      "first_aliases": 2,
+      "question_aliases": 2,
+      "calls": 2,
+      "correct": true
+    },
+    {
+      "client": "desktop",
+      "case": "mail_pair",
+      "first_codes": 2,
+      "first_aliases": 2,
+      "question_aliases": 0,
+      "calls": 1,
+      "correct": true
+    },
+    {
+      "client": "desktop",
+      "case": "phone_pair",
+      "first_codes": 2,
+      "first_aliases": 2,
+      "question_aliases": 0,
+      "calls": 1,
+      "correct": true
+    },
+    {
+      "client": "desktop",
+      "case": "mixed",
+      "first_codes": 2,
+      "first_aliases": 2,
+      "question_aliases": 0,
+      "calls": 1,
+      "correct": true
+    },
+    {
+      "client": "cli",
+      "case": "domain",
+      "first_codes": 1,
+      "first_aliases": 2,
+      "question_aliases": 1,
+      "calls": 1,
+      "correct": true
+    },
+    {
+      "client": "cli",
+      "case": "local",
+      "first_codes": 1,
+      "first_aliases": 1,
+      "question_aliases": 1,
+      "calls": 1,
+      "correct": true
+    },
+    {
+      "client": "cli",
+      "case": "domestic",
+      "first_codes": 1,
+      "first_aliases": 2,
+      "question_aliases": 1,
+      "calls": 1,
+      "correct": true
+    },
+    {
+      "client": "cli",
+      "case": "country",
+      "first_codes": 1,
+      "first_aliases": 2,
+      "question_aliases": 1,
+      "calls": 1,
+      "correct": true
+    },
+    {
+      "client": "cli",
+      "case": "missing",
+      "first_codes": 0,
+      "first_aliases": 1,
+      "question_aliases": 1,
+      "calls": 1,
+      "correct": true
+    },
+    {
+      "client": "cli",
+      "case": "expired",
+      "first_codes": 0,
+      "first_aliases": 1,
+      "question_aliases": 1,
+      "calls": 1,
+      "correct": true
+    },
+    {
+      "client": "cli",
+      "case": "ordered",
+      "first_codes": 2,
+      "first_aliases": 2,
+      "question_aliases": 2,
+      "calls": 2,
+      "correct": true
+    },
+    {
+      "client": "cli",
+      "case": "mail_pair",
+      "first_codes": 2,
+      "first_aliases": 2,
+      "question_aliases": 0,
+      "calls": 1,
+      "correct": true
+    },
+    {
+      "client": "cli",
+      "case": "phone_pair",
+      "first_codes": 2,
+      "first_aliases": 2,
+      "question_aliases": 0,
+      "calls": 1,
+      "correct": true
+    },
+    {
+      "client": "cli",
+      "case": "mixed",
+      "first_codes": 2,
+      "first_aliases": 2,
+      "question_aliases": 0,
+      "calls": 1,
+      "correct": true
+    }
+  ]
+}

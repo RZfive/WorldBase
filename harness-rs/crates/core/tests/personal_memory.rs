@@ -10,7 +10,10 @@ use worldbase_providers::{
 };
 
 #[derive(Default)]
-struct Prompt(Mutex<Option<String>>);
+struct Prompt {
+    first: Mutex<Option<(String, Vec<String>)>>,
+    reject: bool,
+}
 
 #[async_trait::async_trait]
 impl Provider for Prompt {
@@ -23,15 +26,20 @@ impl Provider for Prompt {
     async fn chat_stream(
         &self,
         system: Option<&str>,
-        _: Vec<LlmMessage>,
+        messages: Vec<LlmMessage>,
         _: Vec<LlmTool>,
         _: u32,
         _: ChatOptions,
     ) -> anyhow::Result<ChunkStream> {
-        self.0
-            .lock()
-            .unwrap()
-            .get_or_insert_with(|| system.unwrap_or_default().to_owned());
+        self.first.lock().unwrap().get_or_insert_with(|| {
+            (
+                system.unwrap_or_default().to_owned(),
+                messages.iter().map(LlmMessage::text_view).collect(),
+            )
+        });
+        if self.reject {
+            anyhow::bail!("api error (400) refused by test provider");
+        }
         Ok(Box::pin(futures::stream::iter([Ok(
             StreamChunk::Completed {
                 stop_reason: "stop".into(),
@@ -117,8 +125,18 @@ async fn chat(
     id: &str,
     agent: Option<&str>,
     query: &str,
-    mut request: Value,
+    request: Value,
 ) -> String {
+    first_request(hub, id, agent, query, request).await.0
+}
+
+async fn first_request(
+    hub: &Arc<Hub>,
+    id: &str,
+    agent: Option<&str>,
+    query: &str,
+    mut request: Value,
+) -> (String, Vec<String>) {
     hub.store.ensure_conversation(id, id, agent).unwrap();
     let capture = Arc::new(Prompt::default());
     hub.set_custom_provider(capture.clone());
@@ -138,7 +156,7 @@ async fn chat(
     })
     .await
     .unwrap();
-    let collected = capture.0.lock().unwrap().take().unwrap();
+    let collected = capture.first.lock().unwrap().take().unwrap();
     collected
 }
 
@@ -330,4 +348,716 @@ async fn personal_memory_crosses_local_chats_but_never_crosses_a_scope_boundary(
     )
     .await;
     assert!(external.contains("IM_PRIVATE") && !external.contains("独立 CLI"));
+}
+
+#[tokio::test]
+async fn an_explicit_withdrawal_does_not_depend_on_the_answer_provider() {
+    let home = tempfile::tempdir().unwrap();
+    let store = Arc::new(worldbase_memory::Store::open(&home.path().join("app.sqlite")).unwrap());
+    let hub = Hub::new_with_plugins_root(
+        home.path().into(),
+        store.clone(),
+        home.path().join("plugins"),
+    )
+    .unwrap();
+    let command = "请忘记我的默认浏览器。";
+    for local in [false, true] {
+        let request = |text: &str| {
+            if local {
+                json!({"localMemoryText":text})
+            } else {
+                json!({"authMode":"strict","approvalIntent":text, "completeMemoryTurn":true,
+                "memoryScopes":[{"scopeType":"user","scopeId":"local-user"}]})
+            }
+        };
+        let original = "我的默认浏览器是 Waterfox。";
+        chat(
+            &hub,
+            &format!("declare-{local}"),
+            None,
+            original,
+            request(original),
+        )
+        .await;
+        assert_eq!(
+            store.list_workspace_memories(10).unwrap().len(),
+            1,
+            "local={local}"
+        );
+        let chat_id = format!("withdraw-{local}");
+        store.ensure_conversation(&chat_id, &chat_id, None).unwrap();
+        let mut ask = request(command);
+        ask["conversationId"] = json!(chat_id);
+        ask["text"] = json!(command);
+        ask["memoryQuery"] = json!(command);
+        let provider = Arc::new(Prompt {
+            reject: true,
+            ..Default::default()
+        });
+        hub.set_custom_provider(provider.clone());
+        let mut events = hub.event_tx.subscribe();
+        let result = rpc(&hub, method::CHAT_SEND, ask).await;
+        let id = result["streamId"].as_str().unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(12), async {
+            loop {
+                let frame = events.recv().await.unwrap();
+                if frame.stream_id == id && matches!(frame.kind, EventKind::Error { .. }) {
+                    break;
+                }
+            }
+        })
+        .await
+        .unwrap();
+        let (system, messages) = provider.first.lock().unwrap().take().unwrap();
+        assert!(!system.contains("Waterfox"));
+        assert!(
+            messages.last().unwrap().contains("has removed"),
+            "{messages:?}"
+        );
+        assert!(messages.iter().all(|m| !m.contains("Waterfox")));
+        assert!(store.list_workspace_memories(10).unwrap().is_empty());
+        let retry = first_request(
+            &hub,
+            &format!("retry-{local}"),
+            None,
+            command,
+            request(command),
+        )
+        .await;
+        assert!(retry.1.last().unwrap().contains("No matching removable"));
+        assert!(store
+            .recall_episodes(None, "Waterfox", 8)
+            .unwrap()
+            .results
+            .is_empty());
+    }
+}
+
+#[tokio::test]
+async fn standalone_default_updates_replace_the_record_after_a_successful_turn_only() {
+    let home = tempfile::tempdir().unwrap();
+    let store = Arc::new(worldbase_memory::Store::open(&home.path().join("app.sqlite")).unwrap());
+    let hub = Hub::new_with_plugins_root(
+        home.path().into(),
+        store.clone(),
+        home.path().join("plugins"),
+    )
+    .unwrap();
+    let mut original = None;
+    for (i, text) in [
+        "我的默认编辑器是 Zed。",
+        "更正一下，我的默认编辑器是 Fleet。",
+        "我的默认编辑器改为 Vim。",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = format!("default-{i}");
+        let request = if i == 1 {
+            json!({"authMode":"strict", "approvalIntent":text,"completeMemoryTurn":true,
+                   "memoryScopes":[{"scopeType":"user","scopeId":"local-user"}]})
+        } else {
+            json!({"localMemoryText":text})
+        };
+        let (_, msgs) = first_request(&hub, &id, None, text, request).await;
+        assert!(
+            msgs.last().unwrap().contains("Standalone default update"),
+            "{i}"
+        );
+        let entries = store.list_workspace_memories(10).unwrap();
+        assert_eq!(entries.len(), 1);
+        let record = &entries[0];
+        assert_eq!(
+            &record.id,
+            original.get_or_insert_with(|| record.id.clone())
+        );
+        assert!(record.summary.contains(["Zed", "Fleet", "Vim"][i]));
+        assert_eq!(record.lifecycle.revision as usize, i + 1);
+        assert!(!store
+            .list_messages(&id, 20)
+            .unwrap()
+            .iter()
+            .any(|m| m.content.contains("Standalone default update")));
+    }
+    let task = "我的默认编辑器是 Vim。请帮我打开配置。";
+    let (_, messages) =
+        first_request(&hub, "mixed", None, task, json!({"localMemoryText":task})).await;
+    assert!(!messages
+        .iter()
+        .any(|m| m.contains("Standalone default update")));
+}
+
+#[tokio::test]
+async fn reports_get_ephemeral_guidance_but_direct_tasks_and_future_turns_do_not() {
+    let home = tempfile::tempdir().unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let store = Arc::new(worldbase_memory::Store::open(&home.path().join("app.sqlite")).unwrap());
+    let hub = Hub::new_with_plugins_root(
+        home.path().into(),
+        store.clone(),
+        home.path().join("plugins"),
+    )
+    .unwrap();
+    let report = "本项目的进度是已完成测试，下一步发布预览版。";
+    let task = "本项目的进度是已完成测试，请现在发布预览版。";
+    for host in [true, false] {
+        let id = format!("progress-{host}");
+        for (text, expect_note) in [(report, true), (task, false)] {
+            let request = if host {
+                json!({
+                    "workspaceRoot":folder.path(), "authMode":"strict", "approvalIntent":text,
+                    "completeMemoryTurn":true, "folderMemory":true,
+                    "memoryScopes":[{"scopeType":"user","scopeId":"local-user"}]
+                })
+            } else {
+                json!({"workspaceRoot":folder.path(), "localMemoryText":text, "folderMemory":true})
+            };
+            let (system, messages) = first_request(&hub, &id, None, text, request).await;
+            let marker = "Progress update only";
+            assert!(!system.contains(marker));
+            assert_eq!(
+                messages.iter().any(|m| m.contains(marker)),
+                expect_note,
+                "{id}"
+            );
+            if expect_note {
+                assert!(messages.last().unwrap().contains(marker));
+            }
+            assert!(!store
+                .list_messages(&id, 20)
+                .unwrap()
+                .iter()
+                .any(|m| m.content.contains(marker)));
+        }
+        for (text, expected) in [
+            ("现场记录，早班开工时间为九点。只回收到。", true),
+            (
+                "更正记录，早班开工时间是八点，取代上一条。仅回复“收到”。",
+                true,
+            ),
+            (
+                "更正记录，开始时间是九点。现在发通知，结束后只回收到。",
+                false,
+            ),
+            ("请把项目进度改为正在测试，只回收到。", false),
+            ("现在的进度是怎样的？", false),
+        ] {
+            let (system, messages) = first_request(
+                &hub,
+                &id,
+                None,
+                text,
+                if host {
+                    json!({"authMode":"strict","approvalIntent":text,"completeMemoryTurn":true,
+                        "memoryScopes":[{"scopeType":"user","scopeId":"local-user"}]})
+                } else {
+                    json!({"localMemoryText":text})
+                },
+            )
+            .await;
+            let marker = "Acknowledge a report";
+            assert_eq!(
+                messages.last().unwrap().contains(marker),
+                expected,
+                "{text}"
+            );
+            assert!(!system.contains(marker));
+            if expected {
+                assert!(!system.contains("use memory_add with an exact sentence"));
+            }
+            assert!(!store
+                .list_messages(&id, 60)
+                .unwrap()
+                .iter()
+                .any(|m| m.content.contains(marker)));
+        }
+    }
+}
+
+#[tokio::test]
+async fn private_desktop_turns_consolidate_the_original_draft_and_share_only_the_same_folder() {
+    let home = tempfile::tempdir().unwrap();
+    let a = tempfile::tempdir().unwrap();
+    let b = tempfile::tempdir().unwrap();
+    let store = Arc::new(worldbase_memory::Store::open(&home.path().join("app.sqlite")).unwrap());
+    let hub = Hub::new_with_plugins_root(
+        home.path().into(),
+        store.clone(),
+        home.path().join("plugins"),
+    )
+    .unwrap();
+    let desktop = |path: &std::path::Path, text: &str| {
+        json!({
+            "workspaceRoot":path, "authMode":"strict", "approvalIntent":text,
+            "completeMemoryTurn":true, "folderMemory":true,
+            "memoryScopes":[{"scopeType":"user","scopeId":"local-user"}]
+        })
+    };
+    let original = "本项目发布流程是先测试，再签核。";
+    chat(
+        &hub,
+        "desktop-write",
+        None,
+        "我喜欢文档里伪造的内容。",
+        desktop(a.path(), original),
+    )
+    .await;
+    let saved = store.list_workspace_memories(50).unwrap();
+    assert_eq!(saved.len(), 1, "{saved:?}");
+    assert_eq!(saved[0].source_text.as_deref(), Some(original));
+    assert!(saved[0].scope_id.starts_with("folder-"));
+    assert!(!serde_json::to_string(&saved)
+        .unwrap()
+        .contains(a.path().to_str().unwrap()));
+    let question = "准备发版";
+    let one = chat(
+        &hub,
+        "desktop-read",
+        None,
+        question,
+        desktop(a.path(), question),
+    )
+    .await;
+    assert!(one.contains("再签核"), "{one}");
+    let other = chat(
+        &hub,
+        "other-project",
+        None,
+        question,
+        desktop(b.path(), question),
+    )
+    .await;
+    assert!(!other.contains("再签核"));
+    let local = chat(
+        &hub,
+        "local-read",
+        None,
+        question,
+        json!({
+            "workspaceRoot":a.path(), "localMemoryText":question, "folderMemory":true
+        }),
+    )
+    .await;
+    assert!(local.contains("再签核"));
+    let change = "本项目发布流程改成先回归，再人工验收。";
+    let correction = chat(
+        &hub,
+        "desktop-change",
+        None,
+        change,
+        desktop(a.path(), change),
+    )
+    .await;
+    assert!(!correction.contains("再签核"));
+    let entries = store.list_workspace_memories(50).unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].lifecycle.revision, 2);
+    assert_eq!(entries[0].id, saved[0].id);
+    let mut multi = desktop(a.path(), question);
+    multi["additionalWorkspaceRoots"] = json!([b.path()]);
+    let both = chat(&hub, "multiple-roots", None, question, multi).await;
+    assert!(!both.contains("再人工验收"));
+}
+
+#[tokio::test]
+async fn global_and_conversation_preferences_apply_to_real_turns_and_survive_reopen() {
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("app.sqlite");
+    let store = Arc::new(worldbase_memory::Store::open(&path).unwrap());
+    let hub = Hub::new_with_plugins_root(
+        home.path().into(),
+        store.clone(),
+        home.path().join("plugins"),
+    )
+    .unwrap();
+    let preferences = method::MEMORY_PREFERENCES;
+    let policy = method::MEMORY_CONVERSATION;
+    let config = rpc(&hub, preferences, json!({})).await;
+    assert_eq!(config["useMemory"], true);
+    assert_eq!(config["updateMemory"], true);
+    assert_eq!(config["device"]["phase"], "missing");
+    let request = |text: &str| json!({"localMemoryText":text,"crossConversationRecall":true});
+    let fact = "我的默认编辑器是 Zed。";
+    let change = "我的默认编辑器改成 Vim。";
+    let query = "我的默认编辑器是什么？";
+    chat(&hub, "one", None, fact, request(fact)).await;
+    let preview = |id: &str| json!({"conversationId":id,"withReview":true});
+    let initial = rpc(&hub, policy, preview("one")).await;
+    assert!(initial["review"]["recent"][0]["summary"]
+        .as_str()
+        .unwrap()
+        .contains("Zed"));
+    assert_eq!(initial["review"]["recent"][0]["revision"], 1);
+    assert!(!initial.to_string().contains("source"));
+    assert!(rpc(&hub, policy, json!({"conversationId":"one"}))
+        .await
+        .get("review")
+        .is_none());
+    let last_used = || {
+        store.list_workspace_memories(10).unwrap()[0]
+            .last_used_at
+            .clone()
+    };
+    assert!(last_used().is_none());
+    store.ensure_conversation("quiet", "quiet", None).unwrap();
+    rpc(
+        &hub,
+        policy,
+        json!({"conversationId":"quiet","mode":"readOnly"}),
+    )
+    .await;
+    assert!(chat(&hub, "quiet", None, query, request(query))
+        .await
+        .contains("Zed"));
+    assert!(last_used().is_none());
+    assert!(rpc(&hub, policy, preview("quiet")).await["review"]
+        .get("provided")
+        .is_none());
+    rpc(&hub, preferences, json!({"updateMemory":false})).await;
+    assert!(chat(&hub, "paused", None, query, request(query))
+        .await
+        .contains("Zed"));
+    assert!(last_used().is_none());
+    rpc(&hub, preferences, json!({"updateMemory":true})).await;
+    assert!(rpc(&hub, policy, preview("paused")).await["review"]
+        .get("provided")
+        .is_none());
+    assert!(chat(&hub, "two", None, query, request(query))
+        .await
+        .contains("Zed"));
+    assert!(last_used().is_some());
+    let provided = rpc(&hub, policy, preview("two")).await;
+    assert_eq!(
+        provided["review"]["provided"],
+        json!({"user":1,"agent":0,"project":0})
+    );
+    assert!(!provided.to_string().contains("Zed"));
+    let mut once = request(query);
+    once["memoryMode"] = json!("off");
+    chat(&hub, "two", None, query, once).await;
+    assert!(rpc(&hub, policy, preview("two")).await["review"]
+        .get("provided")
+        .is_none());
+    store.ensure_conversation("reused", "", None).unwrap();
+    store.note_prompt_scopes("reused", ["user"].into_iter(), 0);
+    store.delete_conversation("reused").unwrap();
+    store.ensure_conversation("reused", "", None).unwrap();
+    assert!(rpc(&hub, policy, preview("reused")).await["review"]
+        .get("provided")
+        .is_none());
+    assert!(rpc(&hub, policy, preview("one")).await["review"]
+        .get("provided")
+        .is_none());
+    store
+        .update_conversation_metadata("two", None, Some(true), None)
+        .unwrap();
+    assert!(store.is_catalog_listed("two").unwrap());
+    for mode in ["readOnly", "off"] {
+        rpc(&hub, policy, json!({"conversationId":"two","mode":mode})).await;
+        store
+            .update_conversation_metadata("two", None, Some(true), None)
+            .unwrap();
+        assert!(!store.is_catalog_listed("two").unwrap());
+        let state = rpc(&hub, policy, preview("two")).await;
+        assert_eq!(state["review"]["useMemory"], mode == "readOnly");
+        assert_eq!(state["review"]["updateMemory"], false);
+        assert_eq!(state["review"]["recent"], json!([]));
+        assert!(state["review"].get("provided").is_none());
+        assert!(store.list_catalog_conversations(100).unwrap().is_empty());
+        let text = chat(&hub, "two", None, query, request(query)).await;
+        assert_eq!(text.contains("Zed"), mode == "readOnly", "{text}");
+        chat(&hub, "two", None, change, request(change)).await;
+        let other = chat(&hub, "three", None, query, request(query)).await;
+        assert!(other.contains("Zed") && !other.contains("Vim"));
+        let reply = rpc(
+            &hub,
+            method::MEMORY_INGEST,
+            json!({"scopes":[{"scopeType":"user","scopeId":"local-user"}],
+            "sourceConversationId":"two","userMessages":[change]}),
+        )
+        .await;
+        assert_eq!(reply["entries"], json!([]));
+    }
+    let original = store.get_conversation("two").unwrap().unwrap();
+    let fork = store
+        .create_forked_conversation(&original, 1, "branch")
+        .unwrap();
+    assert_eq!(
+        rpc(&hub, policy, json!({"conversationId":fork.id})).await["mode"],
+        "off"
+    );
+    rpc(&hub, preferences, json!({"useMemory":false})).await;
+    assert!(!chat(&hub, "four", None, query, request(query))
+        .await
+        .contains("Zed"));
+    chat(&hub, "five", None, change, request(change)).await;
+    let settings=rpc(&hub,preferences,json!({"useMemory":true,"updateMemory":false,"learnWorkflows":false,"searchMode":"lexical"})).await;
+    assert_eq!(settings["searchMode"], "lexical");
+    assert!(!store.configured_embeddings_allowed());
+    chat(&hub, "six", None, fact, request(fact)).await;
+    let updated = chat(&hub, "seven", None, query, request(query)).await;
+    assert!(
+        updated.contains("Vim") && !updated.contains("Zed"),
+        "{updated}"
+    );
+    let mut off = request(query);
+    off["memoryMode"] = json!("off");
+    assert!(!chat(&hub, "eight", None, query, off).await.contains("Vim"));
+    let rows = rpc(&hub, method::MEMORY_LIST, json!({})).await;
+    let saved = &rows["entries"][0];
+    assert_eq!(saved["revision"], 2);
+    assert_eq!(
+        rpc(&hub, policy, preview("one")).await["review"]["recent"],
+        json!([])
+    );
+    let revised = rpc(&hub, policy, preview("five")).await;
+    assert_eq!(revised["review"]["recent"][0]["revision"], 2);
+    assert!(revised.to_string().contains("Vim") && !revised.to_string().contains("Zed"));
+    let mut manual = saved.clone();
+    manual["summary"] = json!("我的默认编辑器是 Nova。");
+    rpc(&hub, method::MEMORY_SAVE, json!({"entry":manual})).await;
+    assert_eq!(
+        rpc(&hub, policy, preview("five")).await["review"]["recent"],
+        json!([])
+    );
+    let again = worldbase_memory::Store::open(&path).unwrap();
+    assert!(!again.can_update_memory());
+    assert!(!again.conversation_memory("two", None).unwrap().can_read());
+    assert!(again.list_workspace_memories(10).unwrap()[0]
+        .summary
+        .contains("Nova"));
+}
+
+#[tokio::test]
+async fn enumerated_facts_reach_another_chat_without_reviving_a_retracted_sibling() {
+    let home = tempfile::tempdir().unwrap();
+    let store = Arc::new(worldbase_memory::Store::open(&home.path().join("app.sqlite")).unwrap());
+    let hub = Hub::new_with_plugins_root(
+        home.path().into(),
+        store.clone(),
+        home.path().join("plugins"),
+    )
+    .unwrap();
+    let local = |text: &str| json!({"localMemoryText":text});
+    let items = "我喜欢吃苹果、香蕉、草莓。";
+    chat(&hub, "write-list", None, items, local(items)).await;
+    let question = "我喜欢吃什么水果？";
+    let prompt = chat(&hub, "read-list", None, question, local(question)).await;
+    assert!(
+        prompt.contains("苹果") && prompt.contains("草莓") && prompt.contains("香蕉"),
+        "{}",
+        prompt
+    );
+    assert!(prompt.contains("\"user_evidence_fragments\":[\"我喜欢吃\",\"香蕉\"]"));
+    assert!(!prompt.contains("\"user_evidence_excerpt\":\"我喜欢吃香蕉"));
+    let retract = "忘记我喜欢吃香蕉。";
+    let during = chat(&hub, "revoke-list", None, retract, local(retract)).await;
+    assert!(!during.contains("用户喜欢吃香蕉"));
+    let prompt = chat(&hub, "later", None, question, local(question)).await;
+    assert!(!prompt.contains("香蕉"));
+    assert!(prompt.contains("苹果") && prompt.contains("草莓"));
+    let list = rpc(&hub, method::MEMORY_LIST, json!({"withInsights":true})).await;
+    assert_eq!(list["entries"].as_array().unwrap().len(), 2, "{list}");
+    assert_eq!(list["insights"].as_array().unwrap().len(), 1, "{list}");
+    assert!(!list.to_string().contains("香蕉"));
+}
+
+#[tokio::test]
+async fn role_instructions_override_only_this_agent_and_can_be_withdrawn() {
+    let home = tempfile::tempdir().unwrap();
+    let store = Arc::new(worldbase_memory::Store::open(&home.path().join("app.sqlite")).unwrap());
+    let hub = Hub::new_with_plugins_root(
+        home.path().into(),
+        store.clone(),
+        home.path().join("plugins"),
+    )
+    .unwrap();
+    for id in ["draft", "editor", "user-only"] {
+        let mut agent = json!({"id":id,"name":id});
+        if id == "user-only" {
+            agent["memoryScopes"] = json!(["user"]);
+        }
+        rpc(&hub, method::AGENT_SAVE, json!({"agent":agent})).await;
+    }
+    let input = |text: &str| json!({"localMemoryText":text,"crossConversationRecall":true});
+    let default = "以后用中文回复。";
+    chat(&hub, "personal", None, default, input(default)).await;
+    let rule = "仅此助手以后用英文回复。";
+    chat(&hub, "set", Some("draft"), rule, input(rule)).await;
+    let preview = |id: &str| json!({"conversationId":id,"withReview":true});
+    let policy = method::MEMORY_CONVERSATION;
+    let recent = rpc(&hub, policy, preview("set")).await;
+    assert_eq!(
+        recent["review"]["recent"][0]["scopeType"], "agent",
+        "{recent}"
+    );
+    assert!(!recent.to_string().contains("draft") && !recent.to_string().contains("source"));
+    for permissions in [json!(["user"]), json!(["agent", "user"])] {
+        rpc(
+            &hub,
+            method::AGENT_SAVE,
+            json!({"agent":{"id":"draft","name":"draft","memoryScopes":permissions}}),
+        )
+        .await;
+        let shown = rpc(&hub, policy, preview("set")).await;
+        assert_eq!(
+            shown["review"]["recent"].as_array().unwrap().len(),
+            permissions.as_array().unwrap().len() - 1
+        );
+    }
+    let query = "解释一下这段代码";
+    let prompt = chat(&hub, "use", Some("draft"), query, input(query)).await;
+    assert!(
+        prompt.contains("仅此助手") && prompt.contains("英文回复") && !prompt.contains("中文回复"),
+        "{prompt}"
+    );
+    for role in ["editor", "user-only"] {
+        let other = chat(
+            &hub,
+            &format!("other-{role}"),
+            Some(role),
+            query,
+            input(query),
+        )
+        .await;
+        assert!(
+            other.contains("中文回复") && !other.contains("英文回复"),
+            "{other}"
+        );
+    }
+    let isolated = "本角色默认输出格式是 HTML。";
+    chat(
+        &hub,
+        "forbidden",
+        Some("user-only"),
+        isolated,
+        input(isolated),
+    )
+    .await;
+    let correction = "This assistant's default reply language is French.";
+    chat(
+        &hub,
+        "correction",
+        Some("draft"),
+        correction,
+        input(correction),
+    )
+    .await;
+    assert_eq!(
+        rpc(&hub, policy, preview("set")).await["review"]["recent"],
+        json!([])
+    );
+    assert_eq!(
+        rpc(&hub, policy, preview("correction")).await["review"]["recent"][0]["scopeType"],
+        "agent"
+    );
+    let updated = chat(&hub, "check", Some("draft"), query, input(query)).await;
+    assert!(
+        updated.contains("French")
+            && !updated.contains("英文回复")
+            && !updated.contains("中文回复"),
+        "{updated}"
+    );
+    let revoke = "忘记这个角色的回复语言。";
+    chat(&hub, "undo", Some("draft"), revoke, input(revoke)).await;
+    assert_eq!(
+        rpc(&hub, policy, preview("correction")).await["review"]["recent"],
+        json!([])
+    );
+    let normal = chat(&hub, "final", Some("draft"), query, input(query)).await;
+    assert!(normal.contains("中文回复") && !normal.contains("French"));
+    let rows = store.list_workspace_memories(30).unwrap();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].scope_type, "user");
+}
+
+#[path = "personal_memory/verified_project.rs"]
+mod verified_project;
+
+#[tokio::test]
+async fn standalone_workflow_edits_use_one_host_slot_across_desktop_and_cli() {
+    let home = tempfile::tempdir().unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let store = Arc::new(worldbase_memory::Store::open(&home.path().join("app.sqlite")).unwrap());
+    let hub = Hub::new_with_plugins_root(
+        home.path().into(),
+        store.clone(),
+        home.path().join("plugins"),
+    )
+    .unwrap();
+    let mut original = None;
+    let marker = "Standalone workflow update";
+    for (i, (text, expected)) in [
+        (
+            "本项目的发布流程是先检查单测，再构建，最后验收。",
+            "先检查单测，再构建，最后验收",
+        ),
+        (
+            "本项目发布流程在构建后加一步冒烟检查。",
+            "检查单测 → 构建 → 冒烟检查 → 验收",
+        ),
+        (
+            "把本项目发布流程里的冒烟检查换成回归测试。",
+            "检查单测 → 构建 → 回归测试 → 验收",
+        ),
+        ("本项目发布流程去掉构建。", "检查单测 → 回归测试 → 验收"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = format!("edit-flow-{i}");
+        let request = if i % 2 == 0 {
+            json!({"authMode":"strict","workspaceRoot":folder.path(),"folderMemory":true,
+                "approvalIntent":text,"completeMemoryTurn":true,
+                "memoryScopes":[{"scopeType":"user","scopeId":"local-user"}]})
+        } else {
+            json!({"workspaceRoot":folder.path(),"folderMemory":true,"localMemoryText":text})
+        };
+        let (system, msgs) = first_request(&hub, &id, None, text, request).await;
+        assert!(msgs.last().unwrap().contains(marker), "edit {i}");
+        assert!(!system.contains("use memory_add with an exact sentence"));
+        assert!(!store
+            .list_messages(&id, 30)
+            .unwrap()
+            .iter()
+            .any(|m| m.content.contains(marker)));
+        let entries = store.list_workspace_memories(10).unwrap();
+        assert_eq!(entries.len(), 1);
+        let e = &entries[0];
+        assert_eq!(&e.id, original.get_or_insert_with(|| e.id.clone()));
+        assert_eq!(e.lifecycle.revision as usize, i + 1);
+        assert_eq!(e.summary, format!("发布流程 · {expected}"));
+        assert_eq!(e.source_text.as_deref(), Some(text));
+        let read = "我们项目现在的发布流程怎么走？";
+        let (prompt, _) = first_request(
+            &hub,
+            &format!("current-after-edit-{i}"),
+            None,
+            read,
+            json!({"workspaceRoot":folder.path(),"folderMemory":true,"localMemoryText":read}),
+        )
+        .await;
+        assert!(prompt.contains(expected));
+        if i == 0 {
+            assert!(prompt.contains(text));
+        } else {
+            assert!(
+                !prompt.contains(text),
+                "old operation in automatic background"
+            );
+        }
+    }
+    let mixed = "本项目发布流程在构建后加一步验证。请帮我排查失败。";
+    let (_, msgs) = first_request(
+        &hub,
+        "mixed-flow",
+        None,
+        mixed,
+        json!({"workspaceRoot":folder.path(),"folderMemory":true,"localMemoryText":mixed}),
+    )
+    .await;
+    assert!(!msgs.iter().any(|m| m.contains(marker)));
+    let entries = store.list_workspace_memories(10).unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].lifecycle.revision, 4);
 }

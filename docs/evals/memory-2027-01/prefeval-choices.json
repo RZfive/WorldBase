@@ -1,0 +1,98 @@
+{
+  "dataset": "PrefEval explicit, exact-match intersection with classification options",
+  "revision": "50795054b5ff5f418d2b768a331d71e480f93331",
+  "split": "test",
+  "reader": "https://huggingface.co/mlx-community/Qwen3.5-9B-4bit/resolve/8b2b98c00a6b4d291155e4890773ca8f769aee53",
+  "n": 739,
+  "excluded": 23,
+  "protocol": "Two returned summaries, A-D letter probabilities averaged in log space in opposite orders",
+  "correct": {
+    "none": 346,
+    "released": 412,
+    "keywords": 454,
+    "device": 533
+  },
+  "predictions_sha256": "a75f9300d1bdec0cb86d600a9ae1fb00f2548f8ea2028e94ab860fcc0bc78d2e",
+  "replay_sha256": {
+    "released": "1ccedee05fef1d8d9ca8429343c12cfc1c7a8b56c5b653888ad65d85988d6f06",
+    "keywords": "4e7dd2a3908e2f09a3998376621fcf770cc564aa503bb5f1f121caa3b8e2736e",
+    "device": "3bea20d966d74d640d30df327875c83163d6d251f04ecc8938e867c9dcc23d79"
+  },
+  "device_vs": {
+    "none": {
+      "n": 739,
+      "people": 49,
+      "accuracy": {
+        "before": 0.4682,
+        "after": 0.721245,
+        "increased": 194,
+        "decreased": 7,
+        "delta_pp": 25.3,
+        "paired_person_bootstrap_95_pp": [
+          21.75,
+          28.82
+        ]
+      }
+    },
+    "released": {
+      "n": 739,
+      "people": 49,
+      "accuracy": {
+        "before": 0.55751,
+        "after": 0.721245,
+        "increased": 147,
+        "decreased": 26,
+        "delta_pp": 16.37,
+        "paired_person_bootstrap_95_pp": [
+          12.87,
+          19.97
+        ]
+      }
+    },
+    "released_source_found": {
+      "n": 348,
+      "people": 49,
+      "accuracy": {
+        "before": 0.612069,
+        "after": 0.985632,
+        "increased": 133,
+        "decreased": 3,
+        "delta_pp": 37.36,
+        "paired_person_bootstrap_95_pp": [
+          31.75,
+          43.24
+        ]
+      }
+    },
+    "keywords": {
+      "n": 739,
+      "people": 49,
+      "accuracy": {
+        "before": 0.614344,
+        "after": 0.721245,
+        "increased": 85,
+        "decreased": 6,
+        "delta_pp": 10.69,
+        "paired_person_bootstrap_95_pp": [
+          8.64,
+          12.77
+        ]
+      }
+    },
+    "released_source_missed": {
+      "n": 391,
+      "people": 49,
+      "accuracy": {
+        "before": 0.508951,
+        "after": 0.485934,
+        "increased": 14,
+        "decreased": 23,
+        "delta_pp": -2.3,
+        "paired_person_bootstrap_95_pp": [
+          -5.61,
+          1.24
+        ]
+      }
+    }
+  }
+}

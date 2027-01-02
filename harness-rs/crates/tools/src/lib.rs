@@ -189,6 +189,62 @@ pub struct ToolServices {
 }
 
 impl ToolServices {
+    /// Bind both the tool-call token path and the agent loop to the same
+    /// turn. Rebinding can only narrow the original read/write grant.
+    pub fn bind_run_memory(&mut self, context: &worldbase_protocol::types::ChatRunContext) {
+        if context.require_cli_history {
+            self.host
+                .require_cli_history
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
+        let mut grant = self.host.memory_mode.lock().unwrap();
+        *grant = grant.narrow(
+            context.memory_mode.can_read(),
+            context.memory_mode.can_update(),
+        );
+        self.memory_scopes = context
+            .memory_scopes
+            .iter()
+            .map(|scope| worldbase_protocol::types::MemorySearchScopeEntry {
+                scope_type: scope.scope_type.clone(),
+                scope_id: scope.scope_id.clone(),
+            })
+            .collect();
+    }
+
+    pub(crate) fn can_read_history(&self) -> bool {
+        self.cross_conversation_recall
+            && self.live_memory_mode().can_read()
+            && (!self
+                .host
+                .require_cli_history
+                .load(std::sync::atomic::Ordering::Acquire)
+                || self
+                    .store
+                    .memory_preferences()
+                    .is_ok_and(|p| p.cli_history && p.use_memory))
+    }
+
+    /// Recheck before publishing a history result. A user can revoke the
+    /// terminal grant while a ranking job runs on a blocking thread without
+    /// switching off saved memory. Reads of this chat need no history grant.
+    pub(crate) fn check_history_result(&self, chat: Option<&str>) -> Result<()> {
+        if chat.is_some() && chat == self.conversation_id.as_deref().map(str::trim) {
+            return Ok(());
+        }
+        anyhow::ensure!(
+            self.can_read_history(),
+            "cross-conversation recall is no longer available"
+        );
+        Ok(())
+    }
+
+    pub(crate) fn live_memory_mode(&self) -> worldbase_protocol::types::MemoryMode {
+        let grant = *self.host.memory_mode.lock().unwrap();
+        let live = self.store.live_memory_mode(self.conversation_id.as_deref());
+        grant.narrow(live.can_read(), live.can_update())
+    }
+
     pub fn set_current_stream(&self, stream_id: &str) {
         *self.current_stream.lock().unwrap() = stream_id.to_string();
     }

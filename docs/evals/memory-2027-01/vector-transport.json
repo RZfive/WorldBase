@@ -1,0 +1,158 @@
+{
+  "script": "1ef16f3d220bcebc919da326a8c27f006258a731b2d95bfa0e670c6f0700c661",
+  "fixture": "5f869c6726e91bb4658713e884eb77e3c406c7de3684f0444ebd157405b8267c",
+  "contacts": "3850989047a4c1eebe7e6cb82ca34c3a061de19ecda1689bbf20a26b6d5e1f85",
+  "frames": "2a1132e38bd97928d5e909eba8005ce978331f251dd82aec2066f970610f5b04",
+  "build_sha256": "36b794fd15b2a4201d0ee439b1e12c3009d0cf292150b594b6bc48cc29521bdc",
+  "model_calls": 0,
+  "rows": [
+    {
+      "app": "desktop",
+      "case": "different_words",
+      "phase": "before",
+      "queries": 1,
+      "aliases": 0,
+      "exact": false,
+      "cue": true,
+      "codes": 0
+    },
+    {
+      "app": "cli",
+      "case": "different_words",
+      "phase": "before",
+      "queries": 0,
+      "aliases": 0,
+      "exact": false,
+      "cue": false,
+      "codes": 0
+    },
+    {
+      "app": "desktop",
+      "case": "different_words",
+      "phase": "granted",
+      "queries": 1,
+      "aliases": 0,
+      "exact": false,
+      "cue": true,
+      "codes": 0
+    },
+    {
+      "app": "desktop",
+      "case": "unrelated",
+      "phase": "granted",
+      "queries": 1,
+      "aliases": 0,
+      "exact": false,
+      "cue": false,
+      "codes": 0
+    },
+    {
+      "app": "desktop",
+      "case": "exact",
+      "phase": "granted",
+      "queries": 0,
+      "aliases": 1,
+      "exact": true,
+      "cue": false,
+      "codes": 1
+    },
+    {
+      "app": "desktop",
+      "case": "missing",
+      "phase": "granted",
+      "queries": 0,
+      "aliases": 1,
+      "exact": false,
+      "cue": false,
+      "codes": 0
+    },
+    {
+      "app": "cli",
+      "case": "different_words",
+      "phase": "granted",
+      "queries": 1,
+      "aliases": 0,
+      "exact": false,
+      "cue": true,
+      "codes": 0
+    },
+    {
+      "app": "cli",
+      "case": "unrelated",
+      "phase": "granted",
+      "queries": 1,
+      "aliases": 0,
+      "exact": false,
+      "cue": false,
+      "codes": 0
+    },
+    {
+      "app": "cli",
+      "case": "exact",
+      "phase": "granted",
+      "queries": 0,
+      "aliases": 1,
+      "exact": true,
+      "cue": false,
+      "codes": 1
+    },
+    {
+      "app": "cli",
+      "case": "missing",
+      "phase": "granted",
+      "queries": 0,
+      "aliases": 1,
+      "exact": false,
+      "cue": false,
+      "codes": 0
+    },
+    {
+      "app": "desktop",
+      "case": "different_words",
+      "phase": "revoked",
+      "queries": 1,
+      "aliases": 0,
+      "exact": false,
+      "cue": true,
+      "codes": 0
+    },
+    {
+      "app": "cli",
+      "case": "different_words",
+      "phase": "revoked",
+      "queries": 0,
+      "aliases": 0,
+      "exact": false,
+      "cue": false,
+      "codes": 0
+    },
+    {
+      "app": "desktop",
+      "case": "different_words",
+      "phase": "paused",
+      "queries": 0,
+      "aliases": 0,
+      "exact": false,
+      "cue": false,
+      "codes": 0
+    },
+    {
+      "app": "cli",
+      "case": "different_words",
+      "phase": "paused",
+      "queries": 0,
+      "aliases": 0,
+      "exact": false,
+      "cue": false,
+      "codes": 0
+    }
+  ],
+  "totals": {
+    "passed": 14,
+    "turns": 14,
+    "delivered": 4,
+    "unrelated_contacts": 0,
+    "exact_found": 2,
+    "unexpected_calls": 0
+  }
+}

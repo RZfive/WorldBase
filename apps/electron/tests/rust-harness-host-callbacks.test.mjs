@@ -2400,6 +2400,40 @@ test('chat.send keeps catalog recall on the requesting turn and allows only opte
   ])
 })
 
+test('chat.send binds workflow learning to an original local draft and a permitted project folder', async () => {
+  const client = new RustHarnessClient({ workspace: process.cwd(), dataDir: os.tmpdir(), onEvent () {} })
+  client.start = client.syncSettings = client.ensureConversation = client.syncConversationHistory = async () => {}
+  const requests = []
+  client.request = async (method, params) => {
+    assert.equal(method, 'chat.send')
+    requests.push([params.completeMemoryTurn, params.folderMemory])
+    const streamId = 'work-' + requests.length
+    setImmediate(() => {
+      client.handleEvent({ streamId, kind: 'assistant_message', content: 'done', seq: 1 })
+      client.handleEvent({ streamId, kind: 'done', seq: 2 })
+    })
+    return { streamId }
+  }
+  const engine = new RustHarnessEngine({ client, services: createServices() })
+  const ask = options => engine.chat([{ role: 'user', content: 'Expanded content' }], {
+    localChat: true, conversationId: 'direct', hostConversationId: 'direct', approvalIntent: 'Check my tests',
+    completeMemoryTurn: true, folderMemory: true, workspaceRoot: process.cwd(),
+    memoryScopes: [{ scopeType: 'user', scopeId: 'local-user' }], ...options
+  })
+  await ask({})
+  await ask({ folderMemory: false })
+  await ask({ workspaceRoot: undefined })
+  const blocked = [
+    { completeMemoryTurn: false }, { localChat: false }, { sideChat: true },
+    { hostConversationId: 'nested' }, { hostConversationId: 'bot:research', conversationId: 'bot:research' },
+    { approvalIntent: undefined }, { approvalIntent: ' ' }
+  ]
+  for (const options of blocked) await ask(options)
+  assert.deepEqual(requests, [
+    [true, true], [true, undefined], [true, undefined], ...blocked.map(() => [undefined, undefined])
+  ])
+})
+
 test('Rust chat sends the selected directories only with the bound turn', async () => {
   const captured = []
   const client = new RustHarnessClient({

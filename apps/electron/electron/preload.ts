@@ -14,6 +14,7 @@ import { stageChatAttachment, type UploadedAttachmentResult } from '../src/share
 import type { ComputerUsePermissionStatus, ComputerUsePermissionTarget } from '../src/shared/computer-use-permissions.js'
 import type { AIExecutionAuthMode, ConversationMetadataPatch } from '../src/shared/conversation-metadata.js'
 import type { CleanupTarget, ConversationStorageDetails, StorageCleanupResult, StorageUsage } from '../src/shared/storage-management.js'
+import type { ConversationMemoryMode, ConversationMemoryReview, MemoryPreferencesUpdate, MemoryLibrary, MemoryPreferences } from '../src/shared/agent-workspace-types.js'
 import type { AgentDefinition, AgentGroupDefinition, AgentGroupProgressSnapshot, AgentGroupUserInjection, AgentMemoryScope, AuthRequestPayload, ChannelBinding, ChatStreamResult, ConnectorDefinition, MemoryCompactionResult, MemoryCompactionSettings, MemoryCompactionStatus, MemoryEmbeddingSettings, MemoryIndexStatus, MemoryEntry, MemorySearchScope, MemoryType, RoomMemberMessage, RoomMemberStatus } from '../src/shared/agent-workspace-types.js'
 import type {
   OnlineGroupChangeEvent,
@@ -847,6 +848,10 @@ export interface ElectronAPI extends BrowserControlAPI {
   deleteMemory: (id: string) => Promise<boolean>
   retryMemoryIndex: () => Promise<MemoryIndexStatus>
   getMemoryIndexStatus: () => Promise<MemoryIndexStatus>
+  getMemoryLibrary: (limit: number) => Promise<MemoryLibrary>
+  memoryPreferences: (patch?: MemoryPreferencesUpdate) => Promise<MemoryPreferences>
+  conversationMemory: (conversationId: string, mode?: ConversationMemoryMode) => Promise<ConversationMemoryMode>
+  conversationMemoryReview: (conversationId: string) => Promise<ConversationMemoryReview>
   getMemoryEmbeddingSettings: () => Promise<MemoryEmbeddingSettings>
   saveMemoryEmbeddingSettings: (settings: MemoryEmbeddingSettings) => Promise<MemoryEmbeddingSettings>
   getMemoryCompactionSettings: () => Promise<MemoryCompactionSettings>
@@ -1415,6 +1420,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
   deleteMemory: (id: string) => ipcRenderer.invoke('memory:delete', id),
   retryMemoryIndex: () => ipcRenderer.invoke('memory:retryIndex'),
   getMemoryIndexStatus: () => ipcRenderer.invoke('memory:indexStatus'),
+  getMemoryLibrary: limit => ipcRenderer.invoke('memory:library', limit),
+  memoryPreferences: patch => ipcRenderer.invoke('memory:preferences', patch),
+  conversationMemory: (id, mode) => ipcRenderer.invoke('memory:conversation', id, mode),
+  conversationMemoryReview: id => ipcRenderer.invoke('memory:conversation', id, undefined, true),
   getMemoryEmbeddingSettings: () => ipcRenderer.invoke('memory:getEmbeddingSettings'),
   saveMemoryEmbeddingSettings: (settings: MemoryEmbeddingSettings) => ipcRenderer.invoke('memory:setEmbeddingSettings', settings),
   getMemoryCompactionSettings: () => ipcRenderer.invoke('memory:getCompactionSettings'),

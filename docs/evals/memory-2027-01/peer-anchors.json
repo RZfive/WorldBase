@@ -1,0 +1,250 @@
+{
+  "anchors_only": true,
+  "cohorts": {
+    "50": "5266568e2e883b64e92e0da632d5e24c3fd61d8a447de7e629ebf93ef26a7339",
+    "500": "7d738ae585fd4014c9d231088ff824864fded501adc07b0e08c2b97a28210c03"
+  },
+  "dataset_sha256": "d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442",
+  "full_sha256": {
+    "agent_memory-session": "23e29b69ebb512b6b671d0a72170f137ad8122daf92e22e7c30a4b218f9d8a72",
+    "agent_memory-turn": "468cdf930c21b7367858bfa38781a89ac5162416723da859f7410ea5ffdbade7",
+    "lexical_overlap-session": "4086511b2f6bf630cbb16a707349d2ce74cd198fdc5668eebf12971fd6df4892",
+    "lexical_overlap-turn": "287dc762e4301baa096b5907120cae19a1ab7386e330c947770087da69716187",
+    "mem0_explicit-session": "da61b7e2b08ceecdfafca00470d05cb1aa22f7545dea1f8ff9acf5f1285d62a1",
+    "mem0_explicit-turn": "72099960624ee837d10ccaf501d7646c7598568ad617e27943542bf217549466"
+  },
+  "full_source": "a9220f70c4c675ef281ae0b339724e691dac1014",
+  "protocol": "User messages only. Opaque documents. Dated lexical index.",
+  "reference_sha256": {
+    "640-hindsight/subset50/hindsight-50.json": "40d1ec0f08c3da97263408856eb7299ca9585487832236aa2019e259e3201345",
+    "controls/subset50/controls-50.json.gz": "673236d9229211f8f9b9570a5fde6e26ef81e6128bfb4a2dfed7985b021082f9",
+    "mem0/subset50/mem0-50.json.gz": "2228053ff7355464a893b938e43c1a02eb7c49806862e6133b8ca403ad6bc44f"
+  },
+  "scores": {
+    "50": {
+      "session": {
+        "correct": {
+          "agent_memory": 36,
+          "hindsight_chunks_onnx": 40,
+          "lexical_overlap": 35,
+          "mem0_explicit": 38,
+          "worldbase": 42
+        },
+        "counts": {
+          "excluded_abstention": 3,
+          "excluded_no_user_target": 4,
+          "scored": 43
+        },
+        "metric": "recall_all@5",
+        "worldbase_vs": {
+          "agent_memory": {
+            "delta_pp": 13.95,
+            "losses": 0,
+            "mcnemar_exact_two_sided_p": 0.03125,
+            "paired_question_bootstrap_95_pp": [
+              4.65,
+              25.58
+            ],
+            "ties": 37,
+            "wins": 6
+          },
+          "hindsight_chunks_onnx": {
+            "delta_pp": 4.65,
+            "losses": 0,
+            "mcnemar_exact_two_sided_p": 0.5,
+            "paired_question_bootstrap_95_pp": [
+              0.0,
+              11.63
+            ],
+            "ties": 41,
+            "wins": 2
+          },
+          "lexical_overlap": {
+            "delta_pp": 16.28,
+            "losses": 0,
+            "mcnemar_exact_two_sided_p": 0.015625,
+            "paired_question_bootstrap_95_pp": [
+              6.98,
+              27.91
+            ],
+            "ties": 36,
+            "wins": 7
+          },
+          "mem0_explicit": {
+            "delta_pp": 9.3,
+            "losses": 1,
+            "mcnemar_exact_two_sided_p": 0.21875,
+            "paired_question_bootstrap_95_pp": [
+              0.0,
+              20.93
+            ],
+            "ties": 37,
+            "wins": 5
+          }
+        }
+      },
+      "turn": {
+        "correct": {
+          "agent_memory": 31,
+          "hindsight_chunks_onnx": 36,
+          "lexical_overlap": 26,
+          "mem0_explicit": 28,
+          "worldbase": 35
+        },
+        "counts": {
+          "excluded_abstention": 3,
+          "excluded_no_user_target": 4,
+          "scored": 43
+        },
+        "metric": "recall_all@10",
+        "worldbase_vs": {
+          "agent_memory": {
+            "delta_pp": 9.3,
+            "losses": 0,
+            "mcnemar_exact_two_sided_p": 0.125,
+            "paired_question_bootstrap_95_pp": [
+              2.33,
+              18.6
+            ],
+            "ties": 39,
+            "wins": 4
+          },
+          "hindsight_chunks_onnx": {
+            "delta_pp": -2.33,
+            "losses": 1,
+            "mcnemar_exact_two_sided_p": 1.0,
+            "paired_question_bootstrap_95_pp": [
+              -6.98,
+              0.0
+            ],
+            "ties": 42,
+            "wins": 0
+          },
+          "lexical_overlap": {
+            "delta_pp": 20.93,
+            "losses": 1,
+            "mcnemar_exact_two_sided_p": 0.0117188,
+            "paired_question_bootstrap_95_pp": [
+              6.98,
+              34.88
+            ],
+            "ties": 32,
+            "wins": 10
+          },
+          "mem0_explicit": {
+            "delta_pp": 16.28,
+            "losses": 0,
+            "mcnemar_exact_two_sided_p": 0.015625,
+            "paired_question_bootstrap_95_pp": [
+              6.98,
+              27.91
+            ],
+            "ties": 36,
+            "wins": 7
+          }
+        }
+      }
+    },
+    "500": {
+      "session": {
+        "correct": {
+          "agent_memory": 345,
+          "lexical_overlap": 306,
+          "mem0_explicit": 339,
+          "worldbase": 386
+        },
+        "counts": {
+          "excluded_abstention": 30,
+          "excluded_no_user_target": 51,
+          "scored": 419
+        },
+        "metric": "recall_all@5",
+        "worldbase_vs": {
+          "agent_memory": {
+            "delta_pp": 9.79,
+            "losses": 5,
+            "mcnemar_exact_two_sided_p": 2.32802e-09,
+            "paired_question_bootstrap_95_pp": [
+              6.68,
+              13.13
+            ],
+            "ties": 368,
+            "wins": 46
+          },
+          "lexical_overlap": {
+            "delta_pp": 19.09,
+            "losses": 4,
+            "mcnemar_exact_two_sided_p": 1.5804e-20,
+            "paired_question_bootstrap_95_pp": [
+              15.27,
+              23.15
+            ],
+            "ties": 331,
+            "wins": 84
+          },
+          "mem0_explicit": {
+            "delta_pp": 11.22,
+            "losses": 16,
+            "mcnemar_exact_two_sided_p": 9.43922e-08,
+            "paired_question_bootstrap_95_pp": [
+              7.16,
+              15.27
+            ],
+            "ties": 340,
+            "wins": 63
+          }
+        }
+      },
+      "turn": {
+        "correct": {
+          "agent_memory": 303,
+          "lexical_overlap": 246,
+          "mem0_explicit": 282,
+          "worldbase": 347
+        },
+        "counts": {
+          "excluded_abstention": 30,
+          "excluded_no_user_target": 51,
+          "scored": 419
+        },
+        "metric": "recall_all@10",
+        "worldbase_vs": {
+          "agent_memory": {
+            "delta_pp": 10.5,
+            "losses": 7,
+            "mcnemar_exact_two_sided_p": 2.40216e-09,
+            "paired_question_bootstrap_95_pp": [
+              7.16,
+              14.08
+            ],
+            "ties": 361,
+            "wins": 51
+          },
+          "lexical_overlap": {
+            "delta_pp": 24.11,
+            "losses": 4,
+            "mcnemar_exact_two_sided_p": 1.78085e-26,
+            "paired_question_bootstrap_95_pp": [
+              19.81,
+              28.4
+            ],
+            "ties": 310,
+            "wins": 105
+          },
+          "mem0_explicit": {
+            "delta_pp": 15.51,
+            "losses": 20,
+            "mcnemar_exact_two_sided_p": 1.0083e-10,
+            "paired_question_bootstrap_95_pp": [
+              10.98,
+              20.05
+            ],
+            "ties": 314,
+            "wins": 85
+          }
+        }
+      }
+    }
+  },
+  "source": "05f5a38782a3341eea1c5e731f014f82c3d3e960"
+}

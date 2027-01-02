@@ -204,20 +204,33 @@ impl Tool for RecallContextTool {
         // genuinely truncated result without an unbounded follow-up query.
         let requested_limit = params.limit + 1;
         let query_lower = params.query.to_lowercase();
-        let mut hits = services
-            .store
-            .search_messages(
+        let cross_chat = current_conversation_id != conversation_id;
+        let mut truncated = false;
+        let mut hits = if cross_chat {
+            let page = services.store.search_chat_text(
+                Some(&current_conversation_id),
                 &conversation_id,
                 &params.query,
                 None,
-                None,
                 requested_limit as u32,
-            )
-            .context("failed to search conversation transcript for recall_context")?;
-
+            )?;
+            truncated = page.truncated;
+            page.hits
+        } else {
+            services
+                .store
+                .search_messages(
+                    &conversation_id,
+                    &params.query,
+                    None,
+                    None,
+                    requested_limit as u32,
+                )
+                .context("failed to search conversation transcript for recall_context")?
+        };
         hits.sort_by_key(|hit| hit.id);
         hits.dedup_by_key(|hit| hit.id);
-        let truncated = hits.len() > params.limit;
+        truncated |= hits.len() > params.limit;
         hits.truncate(params.limit);
 
         let recommended_range = hits
@@ -235,8 +248,11 @@ impl Tool for RecallContextTool {
         let hits = hits
             .iter()
             .map(|hit| {
-                let (matched_in, tool_names) =
-                    carrier_details(services, &conversation_id, hit, &query_lower);
+                let (matched_in, tool_names) = if cross_chat {
+                    (vec!["content"], vec![])
+                } else {
+                    carrier_details(services, &conversation_id, hit, &query_lower)
+                };
                 let snippet_source = if hit.snippet.trim().is_empty() {
                     hit.content.as_str()
                 } else {
@@ -253,6 +269,7 @@ impl Tool for RecallContextTool {
             })
             .collect::<Vec<_>>();
 
+        services.check_history_result(Some(&conversation_id))?;
         if !hits.is_empty() && conversation_id == current_conversation_id {
             let _ = services
                 .store

@@ -482,6 +482,8 @@ export class RustHarnessEngine implements AIHarness {
         codingMode: codingModeEnabled,
         memoryScopes: options?.memoryScopes,
         memoryQuery: options?.memoryQuery ?? textFromContent(pending.content),
+        completeMemoryTurn: options?.completeMemoryTurn === true,
+        folderMemory: options?.folderMemory === true,
         memoryEmbedding: options?.memoryEmbedding,
         allowedMcpServerIds: options?.allowedMcpServerIds,
         enableThinking: effectiveConfig.enableThinking,

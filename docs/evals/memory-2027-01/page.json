@@ -1,0 +1,460 @@
+{
+  "questions": 500,
+  "dataset": "LongMemEval-S cleaned",
+  "excludedIncompleteEvidence": 0,
+  "chunks": 246750,
+  "answerable": {
+    "n": 470,
+    "hit1": {
+      "before": 0.904255,
+      "after": 0.953191,
+      "improved": 29,
+      "regressed": 6
+    },
+    "hit5": {
+      "before": 0.97234,
+      "after": 0.991489,
+      "improved": 10,
+      "regressed": 1
+    },
+    "recall5": {
+      "before": 0.895709,
+      "after": 0.951879,
+      "improved": 60,
+      "regressed": 5
+    },
+    "all5": {
+      "before": 0.806383,
+      "after": 0.893617,
+      "improved": 43,
+      "regressed": 2
+    },
+    "hit8": {
+      "before": 0.976596,
+      "after": 0.995745,
+      "improved": 9,
+      "regressed": 0
+    },
+    "all8": {
+      "before": 0.868085,
+      "after": 0.951064,
+      "improved": 39,
+      "regressed": 0
+    },
+    "ndcg5": {
+      "before": 0.855382,
+      "after": 0.914587,
+      "improved": 130,
+      "regressed": 36
+    },
+    "ndcg8": {
+      "before": 0.869067,
+      "after": 0.925697,
+      "improved": 140,
+      "regressed": 34
+    },
+    "mrr8": {
+      "before": 0.934524,
+      "after": 0.968404,
+      "improved": 38,
+      "regressed": 10
+    }
+  },
+  "protocol": "transcript, default 8 exchanges, repeated sessions consume slots",
+  "dates": true,
+  "beforeSha256": "1e322b50c3cf1a584e9ccc0e4cd664ccd13c11a2c285ff9cb4421be104e37979",
+  "afterSha256": "3484498b96fc258fd86792f010aa6e200fbadee069dfa43e28e6354460c8027c",
+  "bootstrap": {
+    "unit": "question",
+    "units": 470,
+    "draws": 5000,
+    "seed": 73019,
+    "pairedDelta95Percentile": {
+      "hit1": [
+        0.025532,
+        0.074468
+      ],
+      "hit5": [
+        0.006383,
+        0.034043
+      ],
+      "recall5": [
+        0.040213,
+        0.073759
+      ],
+      "all5": [
+        0.061702,
+        0.114894
+      ],
+      "hit8": [
+        0.008511,
+        0.031915
+      ],
+      "all8": [
+        0.059574,
+        0.108511
+      ],
+      "ndcg5": [
+        0.04337,
+        0.075834
+      ],
+      "ndcg8": [
+        0.042004,
+        0.071978
+      ],
+      "mrr8": [
+        0.018582,
+        0.050066
+      ]
+    }
+  },
+  "byType": {
+    "single-session-user": {
+      "n": 64,
+      "hit1": {
+        "before": 0.953125,
+        "after": 0.984375,
+        "improved": 2,
+        "regressed": 0
+      },
+      "hit5": {
+        "before": 0.984375,
+        "after": 1,
+        "improved": 1,
+        "regressed": 0
+      },
+      "recall5": {
+        "before": 0.984375,
+        "after": 1,
+        "improved": 1,
+        "regressed": 0
+      },
+      "all5": {
+        "before": 0.984375,
+        "after": 1,
+        "improved": 1,
+        "regressed": 0
+      },
+      "hit8": {
+        "before": 0.984375,
+        "after": 1,
+        "improved": 1,
+        "regressed": 0
+      },
+      "all8": {
+        "before": 0.984375,
+        "after": 1,
+        "improved": 1,
+        "regressed": 0
+      },
+      "ndcg5": {
+        "before": 0.978608,
+        "after": 0.994233,
+        "improved": 2,
+        "regressed": 0
+      },
+      "ndcg8": {
+        "before": 0.978608,
+        "after": 0.994233,
+        "improved": 2,
+        "regressed": 0
+      },
+      "mrr8": {
+        "before": 0.966146,
+        "after": 0.989583,
+        "improved": 3,
+        "regressed": 0
+      }
+    },
+    "multi-session": {
+      "n": 121,
+      "hit1": {
+        "before": 0.933884,
+        "after": 0.983471,
+        "improved": 7,
+        "regressed": 1
+      },
+      "hit5": {
+        "before": 0.991736,
+        "after": 1,
+        "improved": 1,
+        "regressed": 0
+      },
+      "recall5": {
+        "before": 0.84449,
+        "after": 0.932369,
+        "improved": 28,
+        "regressed": 2
+      },
+      "all5": {
+        "before": 0.652893,
+        "after": 0.826446,
+        "improved": 22,
+        "regressed": 1
+      },
+      "hit8": {
+        "before": 0.991736,
+        "after": 1,
+        "improved": 1,
+        "regressed": 0
+      },
+      "all8": {
+        "before": 0.77686,
+        "after": 0.942149,
+        "improved": 20,
+        "regressed": 0
+      },
+      "ndcg5": {
+        "before": 0.804088,
+        "after": 0.893047,
+        "improved": 52,
+        "regressed": 13
+      },
+      "ndcg8": {
+        "before": 0.831135,
+        "after": 0.914316,
+        "improved": 58,
+        "regressed": 11
+      },
+      "mrr8": {
+        "before": 0.960744,
+        "after": 0.991736,
+        "improved": 8,
+        "regressed": 1
+      }
+    },
+    "single-session-preference": {
+      "n": 30,
+      "hit1": {
+        "before": 0.433333,
+        "after": 0.566667,
+        "improved": 7,
+        "regressed": 3
+      },
+      "hit5": {
+        "before": 0.733333,
+        "after": 0.933333,
+        "improved": 6,
+        "regressed": 0
+      },
+      "recall5": {
+        "before": 0.733333,
+        "after": 0.933333,
+        "improved": 6,
+        "regressed": 0
+      },
+      "all5": {
+        "before": 0.733333,
+        "after": 0.933333,
+        "improved": 6,
+        "regressed": 0
+      },
+      "hit8": {
+        "before": 0.766667,
+        "after": 0.966667,
+        "improved": 6,
+        "regressed": 0
+      },
+      "all8": {
+        "before": 0.766667,
+        "after": 0.966667,
+        "improved": 6,
+        "regressed": 0
+      },
+      "ndcg5": {
+        "before": 0.684124,
+        "after": 0.83744,
+        "improved": 9,
+        "regressed": 4
+      },
+      "ndcg8": {
+        "before": 0.695998,
+        "after": 0.850336,
+        "improved": 10,
+        "regressed": 4
+      },
+      "mrr8": {
+        "before": 0.565873,
+        "after": 0.707778,
+        "improved": 13,
+        "regressed": 5
+      }
+    },
+    "temporal-reasoning": {
+      "n": 127,
+      "hit1": {
+        "before": 0.889764,
+        "after": 0.968504,
+        "improved": 10,
+        "regressed": 0
+      },
+      "hit5": {
+        "before": 0.976378,
+        "after": 0.984252,
+        "improved": 2,
+        "regressed": 1
+      },
+      "recall5": {
+        "before": 0.844882,
+        "after": 0.909974,
+        "improved": 24,
+        "regressed": 3
+      },
+      "all5": {
+        "before": 0.708661,
+        "after": 0.80315,
+        "improved": 13,
+        "regressed": 1
+      },
+      "hit8": {
+        "before": 0.984252,
+        "after": 0.992126,
+        "improved": 1,
+        "regressed": 0
+      },
+      "all8": {
+        "before": 0.80315,
+        "after": 0.88189,
+        "improved": 10,
+        "regressed": 0
+      },
+      "ndcg5": {
+        "before": 0.794777,
+        "after": 0.867983,
+        "improved": 48,
+        "regressed": 9
+      },
+      "ndcg8": {
+        "before": 0.815444,
+        "after": 0.882983,
+        "improved": 50,
+        "regressed": 9
+      },
+      "mrr8": {
+        "before": 0.92979,
+        "after": 0.975722,
+        "improved": 11,
+        "regressed": 2
+      }
+    },
+    "knowledge-update": {
+      "n": 72,
+      "hit1": {
+        "before": 0.986111,
+        "after": 0.986111,
+        "improved": 1,
+        "regressed": 1
+      },
+      "hit5": {
+        "before": 1,
+        "after": 1,
+        "improved": 0,
+        "regressed": 0
+      },
+      "recall5": {
+        "before": 0.979167,
+        "after": 0.986111,
+        "improved": 1,
+        "regressed": 0
+      },
+      "all5": {
+        "before": 0.958333,
+        "after": 0.972222,
+        "improved": 1,
+        "regressed": 0
+      },
+      "hit8": {
+        "before": 1,
+        "after": 1,
+        "improved": 0,
+        "regressed": 0
+      },
+      "all8": {
+        "before": 0.972222,
+        "after": 1,
+        "improved": 2,
+        "regressed": 0
+      },
+      "ndcg5": {
+        "before": 0.9099,
+        "after": 0.933033,
+        "improved": 17,
+        "regressed": 9
+      },
+      "ndcg8": {
+        "before": 0.912373,
+        "after": 0.93798,
+        "improved": 18,
+        "regressed": 9
+      },
+      "mrr8": {
+        "before": 0.993056,
+        "after": 0.990741,
+        "improved": 1,
+        "regressed": 1
+      }
+    },
+    "single-session-assistant": {
+      "n": 56,
+      "hit1": {
+        "before": 0.964286,
+        "after": 0.982143,
+        "improved": 2,
+        "regressed": 1
+      },
+      "hit5": {
+        "before": 1,
+        "after": 1,
+        "improved": 0,
+        "regressed": 0
+      },
+      "recall5": {
+        "before": 1,
+        "after": 1,
+        "improved": 0,
+        "regressed": 0
+      },
+      "all5": {
+        "before": 1,
+        "after": 1,
+        "improved": 0,
+        "regressed": 0
+      },
+      "hit8": {
+        "before": 1,
+        "after": 1,
+        "improved": 0,
+        "regressed": 0
+      },
+      "all8": {
+        "before": 1,
+        "after": 1,
+        "improved": 0,
+        "regressed": 0
+      },
+      "ndcg5": {
+        "before": 0.984481,
+        "after": 0.993409,
+        "improved": 2,
+        "regressed": 1
+      },
+      "ndcg8": {
+        "before": 0.984481,
+        "after": 0.993409,
+        "improved": 2,
+        "regressed": 1
+      },
+      "mrr8": {
+        "before": 0.974702,
+        "after": 0.988095,
+        "improved": 2,
+        "regressed": 1
+      }
+    }
+  },
+  "abstentions": {
+    "n": 30,
+    "emptyBefore": 0,
+    "emptyAfter": 0
+  }
+}

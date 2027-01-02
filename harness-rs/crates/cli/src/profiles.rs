@@ -1,6 +1,7 @@
 //! The terminal owns only its explicit choices and CLI-created providers.
 //! Desktop settings and the shared provider registry are read-only inputs.
 mod desktop;
+pub(crate) mod embedding;
 mod external;
 #[cfg(test)]
 mod tests;

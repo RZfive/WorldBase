@@ -1,0 +1,119 @@
+{
+  "dataset": "PrefEval explicit",
+  "fixture_sha256": "31185e1241fa495f4585ed03bb7adc94dd4b87407246b83be2ada1c0c94787fe",
+  "metric": "source retrieval, not generation",
+  "split": "test",
+  "baseline_sha256": "4e7dd2a3908e2f09a3998376621fcf770cc564aa503bb5f1f121caa3b8e2736e",
+  "current_sha256": "b55458db9840eaaa58cf0a717ed161a85483b67443099efa1d5a7ce7fea80464",
+  "statements_per_profile": [
+    15,
+    16
+  ],
+  "full": {
+    "n": 762,
+    "captured": {
+      "before": 0.686352,
+      "after": 0.708661,
+      "increased": 17,
+      "decreased": 0,
+      "delta_pp": 2.23,
+      "paired_profile_bootstrap_95_pp": [
+        1.44,
+        3.14
+      ]
+    },
+    "hit1": {
+      "before": 0.271654,
+      "after": 0.410761,
+      "increased": 110,
+      "decreased": 4,
+      "delta_pp": 13.91,
+      "paired_profile_bootstrap_95_pp": [
+        11.59,
+        16.27
+      ]
+    },
+    "hit2": {
+      "before": 0.282152,
+      "after": 0.429134,
+      "increased": 116,
+      "decreased": 4,
+      "delta_pp": 14.7,
+      "paired_profile_bootstrap_95_pp": [
+        12.09,
+        17.35
+      ]
+    },
+    "hit5": {
+      "before": 0.282152,
+      "after": 0.429134,
+      "increased": 116,
+      "decreased": 4,
+      "delta_pp": 14.7,
+      "paired_profile_bootstrap_95_pp": [
+        12.09,
+        17.35
+      ]
+    },
+    "mrr5": {
+      "before": 0.276903,
+      "after": 0.419948,
+      "increased": 117,
+      "decreased": 5,
+      "delta_pp": 14.3,
+      "paired_profile_bootstrap_95_pp": [
+        11.88,
+        16.78
+      ]
+    },
+    "any_return": {
+      "before": 0.372703,
+      "after": 0.53937,
+      "increased": 145,
+      "decreased": 18,
+      "delta_pp": 16.67,
+      "paired_profile_bootstrap_95_pp": [
+        13.43,
+        19.95
+      ]
+    },
+    "returned_without_target2": {
+      "before": 0.090551,
+      "after": 0.110236,
+      "increased": 39,
+      "decreased": 24,
+      "delta_pp": 1.97,
+      "paired_profile_bootstrap_95_pp": [
+        0.0,
+        3.91
+      ]
+    },
+    "other_source2": {
+      "before": 0.124672,
+      "after": 0.156168,
+      "increased": 54,
+      "decreased": 30,
+      "delta_pp": 3.15,
+      "paired_profile_bootstrap_95_pp": [
+        0.65,
+        5.59
+      ]
+    },
+    "synthetic_profiles": 49
+  },
+  "omitted_topics": {
+    "n": 196,
+    "any_return": {
+      "before": 0.142857,
+      "after": 0.132653,
+      "increased": 7,
+      "decreased": 9,
+      "delta_pp": -1.02,
+      "paired_profile_bootstrap_95_pp": [
+        -5.1,
+        2.55
+      ]
+    },
+    "synthetic_profiles": 49
+  }
+}

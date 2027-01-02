@@ -1,0 +1,103 @@
+{
+  "model": "deepseek/deepseek-v4.1-flash-1214",
+  "temperature": 0,
+  "sample": "7263abc745054a196efa59df4f9797541e3ba0ce439f1df2d95f3c4ad1b401d5",
+  "builds": [
+    "7cbc396bd80a1b984fb52243d52fabd8bab7f68a2beb7a8da3512201bdf745b3",
+    "d5cc660fff27322b001ed32d63575b48aac98468edc7e11006582ecc9bb42c9d"
+  ],
+  "runs": [
+    "1f37bee6f693adb76251f65f93c23f1b35ae4a0ae47be13b4d44b1b3c1d13abd",
+    "615be37db825e69b4e75f99ad3d873123f7753bb8a2d09a005c1189a31fc2557"
+  ],
+  "script": "a1404a048490435cbbbbbc8b52f129390a893f9ea4de8bc7723349762d4d7e8a",
+  "protocol": "711ddc16c62a5a00432857b99a84e0c7f8c5a01b75507fc93d48def9bfcf740b",
+  "arms": {
+    "desktop": {
+      "change": {
+        "wins": 5,
+        "losses": 2,
+        "ties": 17,
+        "delta_pp": 12.5,
+        "paired_question_bootstrap_95_pp": [
+          -8.33,
+          33.33
+        ],
+        "mcnemar_exact_two_sided_p": 0.453125
+      },
+      "before": {
+        "n": 24,
+        "correct": 14,
+        "caps": 3,
+        "steps": 24,
+        "calls": 109,
+        "median_calls": 3.0,
+        "tokens": {
+          "input": 1866436,
+          "output": 10928,
+          "cached": 1394432
+        }
+      },
+      "after": {
+        "n": 24,
+        "correct": 17,
+        "caps": 1,
+        "steps": 24,
+        "calls": 96,
+        "median_calls": 3.0,
+        "tokens": {
+          "input": 1401961,
+          "output": 9395,
+          "cached": 1024768
+        }
+      },
+      "fewer_requests": 7,
+      "more_requests": 2,
+      "recovered_from_cap": 2,
+      "lost_to_cap": 1
+    },
+    "cli": {
+      "change": {
+        "wins": 1,
+        "losses": 2,
+        "ties": 21,
+        "delta_pp": -4.17,
+        "paired_question_bootstrap_95_pp": [
+          -20.83,
+          8.33
+        ],
+        "mcnemar_exact_two_sided_p": 1.0
+      },
+      "before": {
+        "n": 24,
+        "correct": 17,
+        "caps": 3,
+        "steps": 24,
+        "calls": 113,
+        "median_calls": 3.0,
+        "tokens": {
+          "input": 1945782,
+          "output": 12010,
+          "cached": 1335040
+        }
+      },
+      "after": {
+        "n": 24,
+        "correct": 16,
+        "caps": 0,
+        "steps": 24,
+        "calls": 88,
+        "median_calls": 3.0,
+        "tokens": {
+          "input": 1026993,
+          "output": 7993,
+          "cached": 696064
+        }
+      },
+      "fewer_requests": 8,
+      "more_requests": 1,
+      "recovered_from_cap": 0,
+      "lost_to_cap": 0
+    }
+  }
+}

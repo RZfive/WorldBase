@@ -1,0 +1,163 @@
+{
+  "base_predictions": "e72e9c0557fde2bca3d195c4a4e0581f353a8e8e7f10376a65ebd9dd9c59b5ef",
+  "comparisons": {
+    "review_first": {
+      "identical": 85,
+      "lost": 2,
+      "new": 6,
+      "stable_lost": 1,
+      "stable_new": 3
+    },
+    "topics_first": {
+      "identical": 64,
+      "lost": 5,
+      "new": 14,
+      "stable_lost": 2,
+      "stable_new": 7
+    },
+    "topics_review": {
+      "identical": 102,
+      "lost": 4,
+      "new": 9,
+      "stable_lost": 2,
+      "stable_new": 5
+    }
+  },
+  "extra_predictions": "14c03fd33fdde2fb13dd2c1c91ecdf5a59d5c79c54cac1f90b0bb5aa3a376839",
+  "format": "mempabench-public-traces-interaction-v1",
+  "inputs": {
+    "first": "194a382985ad7a70123f2f0e95e1fbd897a279a5fd09f80b739c82ba46722b0f",
+    "review": "2ece70c74de6eb9b2b2a1d7662f5b3b8c255425af5119d0905a2865ac067e8c5",
+    "topics": "704bc088e4f8904a36c861057c678f5b4733912c1759ccec86965e9cc7066ea7"
+  },
+  "key_coverage": {
+    "missing_no_memory": [
+      "c/fin_13"
+    ],
+    "no_memory_keys": 131,
+    "no_memory_plan": 132,
+    "simple_rag_keys": 132
+  },
+  "max_tokens": 16,
+  "model": "deepseek/deepseek-v4.1-flash-1214",
+  "new_requests": 154,
+  "orders": 2,
+  "sample": "b51e0bc87425ae9accf3a2b675a5c2779907863ac51553ca551990de68d33d64",
+  "shared_requests": 924,
+  "temperature": 0,
+  "tokens": {
+    "cached": 10240,
+    "input": 468410,
+    "output": 1838
+  },
+  "trials": {
+    "first": {
+      "before_and_after": {
+        "all_orders": 2,
+        "by_order": [
+          6,
+          3
+        ],
+        "correct": 9,
+        "pairs": 20
+      },
+      "both": 60,
+      "by_order": [
+        69,
+        74
+      ],
+      "by_user": {
+        "a": 38,
+        "b": 43,
+        "c": 27,
+        "d": 35
+      },
+      "correct": 143,
+      "different_contexts": {
+        "all_orders": 2,
+        "by_order": [
+          4,
+          2
+        ],
+        "correct": 6,
+        "pairs": 18
+      },
+      "invalid": 0,
+      "n": 264,
+      "quotes": 511,
+      "with_evidence": 121
+    },
+    "review": {
+      "before_and_after": {
+        "all_orders": 2,
+        "by_order": [
+          6,
+          4
+        ],
+        "correct": 10,
+        "pairs": 20
+      },
+      "both": 62,
+      "by_order": [
+        71,
+        76
+      ],
+      "by_user": {
+        "a": 38,
+        "b": 44,
+        "c": 28,
+        "d": 37
+      },
+      "correct": 147,
+      "different_contexts": {
+        "all_orders": 2,
+        "by_order": [
+          3,
+          3
+        ],
+        "correct": 6,
+        "pairs": 18
+      },
+      "invalid": 0,
+      "n": 264,
+      "quotes": 558,
+      "with_evidence": 123
+    },
+    "topics": {
+      "before_and_after": {
+        "all_orders": 2,
+        "by_order": [
+          7,
+          4
+        ],
+        "correct": 11,
+        "pairs": 20
+      },
+      "both": 65,
+      "by_order": [
+        74,
+        78
+      ],
+      "by_user": {
+        "a": 36,
+        "b": 43,
+        "c": 30,
+        "d": 43
+      },
+      "correct": 152,
+      "different_contexts": {
+        "all_orders": 3,
+        "by_order": [
+          4,
+          4
+        ],
+        "correct": 8,
+        "pairs": 18
+      },
+      "invalid": 0,
+      "n": 264,
+      "quotes": 599,
+      "with_evidence": 125
+    }
+  }
+}

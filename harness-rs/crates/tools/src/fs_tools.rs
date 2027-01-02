@@ -535,7 +535,7 @@ impl Tool for ProjectListFilesTool {
     }
 
     fn description(&self) -> &str {
-        "List files and folders in the specified project directory."
+        "List files and folders in the specified project directory. If present, candidate_files suggests current paths by name, recent edits and related checked tasks. Verify them before editing."
     }
 
     fn input_schema(&self) -> Value {
@@ -578,12 +578,16 @@ impl Tool for ProjectListFilesTool {
         let total_entries = entries.len();
         let truncated = total_entries > MAX_PROJECT_LIST_ENTRIES;
         entries.truncate(MAX_PROJECT_LIST_ENTRIES);
-        Ok(json!({
+        let mut result = json!({
             "dir_path": dir_path,
             "entries": entries,
             "total_entries": total_entries,
             "truncated": truncated
-        }))
+        });
+        if let Some(project) = input["project_id"].as_str() {
+            crate::memory_tools::attach_file_hints(services, Some(project), &mut result).await;
+        }
+        Ok(result)
     }
 }
 

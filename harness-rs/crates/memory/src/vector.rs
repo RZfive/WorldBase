@@ -242,7 +242,10 @@ impl VectorIndex {
                     .join(", ")
             ));
         }
-        sql.push_str(" AND embedding MATCH ? ORDER BY distance LIMIT ?");
+        // SQLite can expand a partition-key IN into several scans. A SQL
+        // LIMIT on the combined result then never reaches vec0's planner,
+        // which requires a bound on each KNN search. Bind k explicitly.
+        sql.push_str(" AND embedding MATCH ? AND k = ? ORDER BY distance");
 
         let mut values: Vec<Box<dyn rusqlite::types::ToSql>> = Vec::new();
         for scope_key in query.scope_keys {
@@ -278,6 +281,18 @@ impl VectorIndex {
                     content_hash,
                 });
             }
+        }
+        // A partition can contribute at most k hits, but all scopes
+        // together must still obey the single caller budget. Sort across
+        // partitions before truncating even if the planner emitted one
+        // distance-ordered run per partition.
+        if query.scope_keys.len() > 1 {
+            hits.sort_unstable_by(|a, b| {
+                a.distance
+                    .total_cmp(&b.distance)
+                    .then_with(|| a.document_id.cmp(&b.document_id))
+            });
+            hits.truncate(query.limit);
         }
         Ok(hits)
     }
@@ -446,6 +461,78 @@ mod tests {
             std::env::temp_dir().join(format!("worldbase-vector-test-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn knn_searches_all_allowed_partitions_and_applies_one_global_limit() {
+        let dir = temp_dir();
+        let mut index = VectorIndex::open(&dir.join("memory.sqlite")).unwrap();
+        index.ensure_generation("gen_scopes", 4, "cosine").unwrap();
+        for (scope, kind, id, offset) in [
+            ("user:local-user", "memory", "first-in-user", 0.3),
+            ("project:visible", "memory", "best-in-project", 0.1),
+            ("user:local-user", "memory", "second-in-user", 0.4),
+            ("project:visible", "memory", "next-in-project", 0.6),
+            ("user:local-user", "draft", "closer-draft", 0.07),
+            ("project:other", "memory", "not-authorized", 0.0),
+            ("agent:guest", "memory", "also-not-authorized", 0.01),
+        ] {
+            index
+                .upsert(
+                    "gen_scopes",
+                    &VectorUpsertItem {
+                        document_id: id,
+                        scope_key: scope,
+                        document_kind: kind,
+                        vector: &[1., offset, 0., 0.],
+                    },
+                    "valid",
+                )
+                .unwrap();
+        }
+        let search = |scopes: &[&str], kinds: &[&str], limit: usize| {
+            let hits = index
+                .query(
+                    "gen_scopes",
+                    &VectorKnnQuery {
+                        vector: &[1., 0., 0., 0.],
+                        scope_keys: &scopes.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+                        document_kinds: &kinds.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+                        limit,
+                    },
+                )
+                .unwrap();
+            hits.into_iter().map(|x| x.document_id).collect::<Vec<_>>()
+        };
+        for scopes in [
+            vec!["user:local-user", "project:visible"],
+            vec!["project:visible", "user:local-user"],
+            vec![
+                "user:local-user",
+                "agent:unused",
+                "project:visible",
+                "user:local-user",
+            ],
+        ] {
+            assert_eq!(search(&scopes, &["memory"], 1), ["best-in-project"]);
+            assert_eq!(
+                search(&scopes, &["memory"], 3),
+                ["best-in-project", "first-in-user", "second-in-user"]
+            );
+            assert_eq!(
+                search(&scopes, &["memory", "draft"], 2),
+                ["closer-draft", "best-in-project"]
+            );
+            assert_eq!(search(&scopes, &[], 2), ["closer-draft", "best-in-project"]);
+        }
+        assert_eq!(
+            search(&["agent:unused", "user:local-user"], &["memory"], 20),
+            ["first-in-user", "second-in-user"]
+        );
+        assert!(search(&[], &["memory"], 1).is_empty());
+        assert!(search(&["project:visible"], &["memory"], 0).is_empty());
+        drop(index);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

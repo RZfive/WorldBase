@@ -1166,7 +1166,7 @@ impl Store {
     }
 
     /// 共享索引上的语义召回：query 向量 → 分区 KNN → 回读主库事实。
-    /// 任一步失败都退化为关键词召回，绝不让 embedding 问题破坏聊天。
+    /// 完整的个人标识符仅在指定范围内本地核对。普通查询的向量错误由调用方处理。
     pub async fn recall_semantic_entries(
         &self,
         provider: &dyn super::embedding::EmbeddingProvider,
@@ -1175,7 +1175,43 @@ impl Store {
         scope_keys: &[String],
         limit: usize,
     ) -> Result<Vec<worldbase_protocol::types::WorkspaceMemoryEntry>> {
-        let vector = provider.embed_query(query).await?;
+        use worldbase_protocol::types::{MemorySearchScopeEntry, WorkspaceMemorySearchOptions};
+        let identity = crate::IdentityQuery::for_memory(query);
+        if limit == 0 || scope_keys.is_empty() || query.trim().is_empty() || identity.blocked() {
+            return Ok(Vec::new());
+        }
+        // Even direct library callers must not rank two contacts by identical
+        // redacted vectors. Check the original locally, before the KNN cutoff.
+        // A scope ID may itself contain colons. Require an exact round trip.
+        if identity.local_only() {
+            let scopes = scope_keys
+                .iter()
+                .filter_map(|key| {
+                    let (kind, id) = key.split_once(':')?;
+                    (!kind.is_empty() && !id.is_empty() && kind.trim() == kind && id.trim() == id)
+                        .then(|| MemorySearchScopeEntry {
+                            scope_type: kind.into(),
+                            scope_id: id.into(),
+                        })
+                })
+                .collect();
+            let mut matches = self.recall_workspace_memories(&WorkspaceMemorySearchOptions {
+                query: Some(query.to_owned()),
+                scopes,
+                memory_types: vec![],
+                limit: Some(limit.min(50_000) as u32),
+            })?;
+            matches.retain(|e| {
+                scope_keys.contains(&format!("{}:{}", e.scope_type, e.scope_id))
+                    && identity.matches(e)
+            });
+            return Ok(matches);
+        }
+        // The built-in HTTP adapter also protects model-specific prefixes.
+        // An external EmbeddingProvider must never receive unmasked secrets.
+        let mut protected = [query.to_owned()];
+        self.protect_embedding_inputs(&mut protected)?;
+        let vector = provider.embed_query(&protected[0]).await?;
         self.recall_semantic_entries_with_vector(generation_id, &vector, scope_keys, limit)
     }
 
@@ -1215,7 +1251,25 @@ impl Store {
             }
             _ => return Ok(Vec::new()),
         };
-        self.recall_vector_entries(generation_id, vector, scope_keys, limit, Some(threshold))
+        // Identical masked documents can be unrelated contacts. Only the
+        // local, text-matched channel may introduce such rows to the model,
+        // even when a remote neighbor is a perfect match. Bound the extra
+        // candidates so a few ties do not crowd out useful non-contact facts.
+        let candidates = if limit == 0 {
+            0
+        } else {
+            limit.saturating_add(limit.clamp(8, 32))
+        };
+        let mut entries = self.recall_vector_entries(
+            generation_id,
+            vector,
+            scope_keys,
+            candidates,
+            Some(threshold),
+        )?;
+        entries.retain(|e| !crate::IdentityQuery::contains_identifier(e));
+        entries.truncate(limit);
+        Ok(entries)
     }
 
     fn recall_vector_entries(

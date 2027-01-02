@@ -55,7 +55,7 @@ function createStreamFixture (context, groupId = 'room', surfaces = {}) {
       chatStream (outgoing, sessionId, ...options) {
         const result = Promise.withResolvers()
         const emit = events.get(sessionId)
-        streams.push({ emit, options, outgoing, resolve: roomReplies => result.resolve({ ok: true, roomReplies }), reject: result.reject })
+        streams.push({ emit, options, outgoing, resolve: (roomReplies, terminalEventSent) => result.resolve({ ok: true, roomReplies, terminalEventSent }), reject: result.reject })
         streamStarted.resolve(streams.at(-1))
         streamStarted = Promise.withResolvers()
         return result.promise
@@ -164,6 +164,33 @@ function memberStatus (status) {
 }
 
 const roomDone = { type: 'done', message: { role: 'assistant', content: '' } }
+
+test('a delayed terminal event still renders the complete memory confirmation after IPC resolves', async context => {
+  const chat = createStreamFixture(context, null)
+  const turn = await chat.sendDraft('从发布流程去掉构建')
+  turn.resolve(undefined, true)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(chat.activeStreamSessionIds.size, 1)
+  turn.emit({ type: 'token', content: '已从' })
+  const content = '已从发布流程中去掉构建。'
+  turn.emit({ type: 'done', message: { role: 'assistant', content } })
+  await turn.finished
+  assert.equal(chat.messages.value.at(-1).content, content)
+  assert.equal(chat.pendingTimers.size, 0)
+  assert.equal(chat.activeStreamSessionIds.size, 0)
+})
+
+test('a missing terminal event cannot hold a chat open indefinitely', async context => {
+  const chat = createStreamFixture(context, null)
+  const turn = await chat.send()
+  turn.emit({ type: 'token', content: '已保存' })
+  turn.resolve(undefined, true)
+  await new Promise(resolve => setImmediate(resolve))
+  for (const callback of [...chat.pendingTimers.values()]) callback()
+  await turn.finished
+  assert.equal(chat.messages.value.at(-1).content, '已保存')
+  assert.equal(chat.activeStreamSessionIds.size, 0)
+})
 
 test('one turn clock includes first-token latency, overlapping tools and the final answer, even after steering', async t => {
   let now = 750

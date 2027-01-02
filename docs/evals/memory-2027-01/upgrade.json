@@ -1,0 +1,26 @@
+{
+  "previous_sha256": "aacd2a402a82d15cafc61ad3a538e5b84fc369105e36829eafae3d6d6ff9e053",
+  "current_sha256": "0713a74f66e099d8888094a808c038ba48036998d66ebd1a038b26df1db09477",
+  "projects": 2,
+  "project_rows_retained": 10,
+  "active_before": 10,
+  "active_after": 6,
+  "personal_unchanged": 3,
+  "evidence_at_upgrade": [
+    3,
+    3
+  ],
+  "replayed": 6,
+  "evidence_after_replay": [
+    3,
+    3
+  ],
+  "evidence_after_new_confirmation": [
+    4,
+    3
+  ],
+  "history_granted": false,
+  "settings_persisted": true,
+  "idempotent_reopen": true,
+  "sqlite_ok": true
+}

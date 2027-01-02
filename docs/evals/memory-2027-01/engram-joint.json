@@ -1,0 +1,128 @@
+{
+  "dataset": {
+    "name": "LongMemEval-S cleaned",
+    "file": "longmemeval_s_cleaned.json",
+    "total_questions": 500,
+    "evaluated_questions": 470,
+    "abstention_questions_skipped": 30,
+    "sha256": "d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442"
+  },
+  "protocol": "Distinct sessions from dated history. Both development results.",
+  "control": "Engram 2026-09-20 unreleased development candidate",
+  "public_summary": "https://raw.githubusercontent.com/raya-ac/engram/main/docs/assets/benchmarks/2026-09-20-fresh.json",
+  "public_summary_sha256": "937524478ba27049ed6f35dfb660c8f669e21da5971d590096792d72d8bb5ee9",
+  "public_rankings": "https://raw.githubusercontent.com/raya-ac/engram/main/docs/assets/benchmarks/2026-09-20-session-rankings.json",
+  "public_rankings_sha256": "e1a2c3f4c19923110fce9ba877ddf8b428448e9ff093911fe766278687a65104",
+  "unranked_distractors": {
+    "questions": 20,
+    "count": 23
+  },
+  "local_sha256": "2f0f06b67f0945326a394c403677d801ccf0b4c611b3a672a3946d14bd3a8209",
+  "n": 470,
+  "scores": {
+    "any@1": {
+      "published": 439,
+      "local": 457,
+      "wins": 25,
+      "losses": 7,
+      "ties": 438,
+      "delta_pp": 3.83,
+      "paired_question_bootstrap_95_pp": [
+        1.49,
+        6.17
+      ],
+      "mcnemar_exact_two_sided_p": 0.0021024
+    },
+    "any@3": {
+      "published": 462,
+      "local": 464,
+      "wins": 5,
+      "losses": 3,
+      "ties": 462,
+      "delta_pp": 0.43,
+      "paired_question_bootstrap_95_pp": [
+        -0.64,
+        1.7
+      ],
+      "mcnemar_exact_two_sided_p": 0.726562
+    },
+    "any@5": {
+      "published": 470,
+      "local": 468,
+      "wins": 0,
+      "losses": 2,
+      "ties": 468,
+      "delta_pp": -0.43,
+      "paired_question_bootstrap_95_pp": [
+        -1.06,
+        0.0
+      ],
+      "mcnemar_exact_two_sided_p": 0.5
+    },
+    "any@10": {
+      "published": 470,
+      "local": 470,
+      "wins": 0,
+      "losses": 0,
+      "ties": 470,
+      "delta_pp": 0.0,
+      "paired_question_bootstrap_95_pp": [
+        0.0,
+        0.0
+      ],
+      "mcnemar_exact_two_sided_p": 1.0
+    },
+    "all@1": {
+      "published": 155,
+      "local": 161,
+      "wins": 11,
+      "losses": 5,
+      "ties": 454,
+      "delta_pp": 1.28,
+      "paired_question_bootstrap_95_pp": [
+        -0.21,
+        2.98
+      ],
+      "mcnemar_exact_two_sided_p": 0.210114
+    },
+    "all@3": {
+      "published": 400,
+      "local": 414,
+      "wins": 22,
+      "losses": 8,
+      "ties": 440,
+      "delta_pp": 2.98,
+      "paired_question_bootstrap_95_pp": [
+        0.85,
+        5.32
+      ],
+      "mcnemar_exact_two_sided_p": 0.0161248
+    },
+    "all@5": {
+      "published": 428,
+      "local": 450,
+      "wins": 27,
+      "losses": 5,
+      "ties": 438,
+      "delta_pp": 4.68,
+      "paired_question_bootstrap_95_pp": [
+        2.34,
+        7.23
+      ],
+      "mcnemar_exact_two_sided_p": 0.000113074
+    },
+    "all@10": {
+      "published": 451,
+      "local": 460,
+      "wins": 12,
+      "losses": 3,
+      "ties": 455,
+      "delta_pp": 1.91,
+      "paired_question_bootstrap_95_pp": [
+        0.43,
+        3.62
+      ],
+      "mcnemar_exact_two_sided_p": 0.0351562
+    }
+  }
+}

@@ -1246,6 +1246,280 @@ fn image_message(role: Role, text: &str, image_url: &str) -> ChatMessage {
 }
 
 #[tokio::test]
+async fn step_search_connects_an_action_with_its_result_only_inside_the_authorized_turn() {
+    let mut f = Fixture::new();
+    let chat = f.conversation("Prior checks");
+    let now = f.conversation("Here");
+    let root = f.append(
+        &chat.id,
+        &text_message(Role::User, "Verify the new symbol before shipping"),
+    );
+    let action = f.append(
+        &chat.id,
+        &text_message(
+            Role::Assistant,
+            "I selected the Cerulean setting and saved the view.",
+        ),
+    );
+    let outcome = f.append(
+        &chat.id,
+        &text_message(
+            Role::Assistant,
+            "The menu now contains exactly seven items.",
+        ),
+    );
+    f.append(
+        &chat.id,
+        &tool_result_message("id", "build", "ceruleanrawresult", false),
+    );
+    let last = f.append(
+        &chat.id,
+        &text_message(Role::Assistant, "Done. The control is visible."),
+    );
+    f.append(
+        &chat.id,
+        &text_message(
+            Role::User,
+            "Do not remember this. Test the Cerulean fixture privately.",
+        ),
+    );
+    f.append(
+        &chat.id,
+        &text_message(Role::Assistant, "Cerulean rejected the private request."),
+    );
+    f.append(&chat.id, &text_message(Role::User, "Anything else?"));
+    f.append(&chat.id, &text_message(Role::Assistant, "Unused notice."));
+    f.services
+        .store
+        .update_conversation_metadata(&chat.id, None, Some(true), None)
+        .unwrap();
+    f.scope_to(&now.id);
+    f.services.cross_conversation_recall = true;
+    let query = json!({"query":"Cerulean","strategy":"steps"});
+    let page = execute_ok(&SearchConversationsTool, query.clone(), &f.services).await;
+    assert_eq!(page["mode"], "steps");
+    assert_eq!(page["resultCount"], 1);
+    let hit = &page["results"][0];
+    assert_eq!(hit["conversationId"], chat.id);
+    assert_eq!(hit["messageId"], action);
+    let ids = hit["context"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["messageId"].as_i64().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(ids, vec![root, outcome, last]);
+    assert!(!page.to_string().contains("private"));
+    assert!(!page.to_string().contains("rawresult"));
+    use worldbase_protocol::types::MemoryMode;
+    f.services
+        .store
+        .conversation_memory(&chat.id, Some(MemoryMode::ReadOnly))
+        .unwrap();
+    let page = execute_ok(&SearchConversationsTool, query, &f.services).await;
+    assert_eq!(page["resultCount"], 0);
+}
+
+#[tokio::test]
+async fn another_chat_shares_visible_text_without_tool_arguments_names_or_output() {
+    let mut f = Fixture::new();
+    let chat = f.conversation("Work");
+    let reader = f.conversation("New question");
+    let root = f.append(&chat.id, &text_message(Role::User, "Check the build"));
+    let progress = f.append(
+        &chat.id,
+        &tool_call_message(
+            "Visible progress",
+            "a1",
+            "internalrunner",
+            json!({"src":"innerargument"}),
+        ),
+    );
+    let raw = f.append(
+        &chat.id,
+        &tool_result_message("a1", "internalrunner", "inneroutput", false),
+    );
+    f.append(&chat.id, &text_message(Role::Assistant, "Public overview"));
+    f.services
+        .store
+        .update_conversation_metadata(&chat.id, None, Some(true), None)
+        .unwrap();
+    f.scope_to(&reader.id);
+    f.services.cross_conversation_recall = true;
+
+    for q in ["inneroutput", "innerargument", "internalrunner"] {
+        let result = execute_ok(
+            &SearchConversationsTool,
+            json!({"strategy":"keywords","query":q}),
+            &f.services,
+        )
+        .await;
+        assert_eq!(result["resultCount"], 0, "{q}: {result}");
+        for tool in [&RecallContextTool as &dyn Tool, &SearchTranscriptTool] {
+            let result = execute_ok(
+                tool,
+                json!({"conversationId":chat.id,"query":q}),
+                &f.services,
+            )
+            .await;
+            assert_eq!(result["hitCount"], 0, "{}: {result}", tool.name());
+        }
+    }
+    for tool in [&RecallContextTool as &dyn Tool, &SearchTranscriptTool] {
+        let result = execute_ok(
+            tool,
+            json!({"conversationId":chat.id,"query":"progress"}),
+            &f.services,
+        )
+        .await;
+        assert_eq!(result["hitCount"], 1);
+        assert_eq!(result["hits"][0]["messageId"], progress);
+        assert_eq!(result["hits"][0]["toolNames"], json!([]));
+    }
+    let result = execute_ok(
+        &ReadTranscriptRangeTool,
+        json!({"conversationId":chat.id,"messageId":root,"after":5}),
+        &f.services,
+    )
+    .await;
+    assert_eq!(result["messages"].as_array().unwrap().len(), 3);
+    for key in ["inneroutput", "innerargument", "internalrunner"] {
+        assert!(!result.to_string().contains(key));
+    }
+    let result = execute_ok(
+        &ReadTranscriptRangeTool,
+        json!({"conversationId":chat.id,"messageId":raw}),
+        &f.services,
+    )
+    .await;
+    assert_eq!(result["found"], false);
+    // Same-chat recovery still has its original tool semantics.
+    f.scope_to(&chat.id);
+    let result = execute_ok(
+        &ReadTranscriptRangeTool,
+        json!({"messageId":root,"after":5}),
+        &f.services,
+    )
+    .await;
+    assert!(result.to_string().contains("inneroutput"));
+    assert!(result.to_string().contains("innerargument"));
+}
+
+#[tokio::test]
+async fn text_recall_requires_an_exact_identifier_even_after_hidden_carriers() {
+    let mut f = Fixture::new();
+    let chat = f.conversation("Contacts");
+    let reader = f.conversation("New question");
+    f.append(
+        &chat.id,
+        &text_message(Role::User, "Check the delivery list."),
+    );
+    for n in 0..66 {
+        f.append(
+            &chat.id,
+            &tool_result_message(&format!("tool-{n}"), "delivery", "ann@example.org", false),
+        );
+        f.append(
+            &chat.id,
+            &text_message(Role::Assistant, "Joann@example.org confirmed."),
+        );
+    }
+    f.append(
+        &chat.id,
+        &text_message(
+            Role::User,
+            "Ann@example.org assigned to a different person.",
+        ),
+    );
+    let direct = f.append(
+        &chat.id,
+        &text_message(Role::User, "Write to ann@EXAMPLE.org at 138-1234-5678."),
+    );
+    f.services
+        .store
+        .update_conversation_metadata(&chat.id, None, Some(true), None)
+        .unwrap();
+    f.scope_to(&reader.id);
+    f.services.cross_conversation_recall = true;
+    for tool in [&RecallContextTool as &dyn Tool, &SearchTranscriptTool] {
+        for q in ["ann@example.org", "13812345678"] {
+            let result = execute_ok(
+                tool,
+                json!({"conversationId":chat.id,"query":q,"limit":1}),
+                &f.services,
+            )
+            .await;
+            assert_eq!(result["hitCount"], 1, "{q}: {result}");
+            assert_eq!(result["hits"][0]["messageId"], direct);
+            assert_eq!(result["truncated"], false);
+        }
+    }
+}
+
+#[test]
+fn withdrawing_terminal_history_while_searching_discards_pending_results() {
+    // Hold the ranking job until after the initial access check. Revoking just
+    // the terminal grant must work even when general memory remains enabled.
+    let mut fixture = Fixture::new();
+    let own = fixture.conversation("here");
+    let other = fixture.conversation("elsewhere");
+    fixture.scope_to(&own.id);
+    let store = fixture.services.store.clone();
+    store
+        .update_conversation_metadata(&other.id, None, Some(true), None)
+        .unwrap();
+    fixture.append(
+        &other.id,
+        &text_message(Role::User, "I prefer cerulean for the release build."),
+    );
+    let grant = |enabled: bool| {
+        store
+            .memory_settings(serde_json::from_value(json!({"cliHistory": enabled})).unwrap())
+            .unwrap();
+    };
+    fixture.services.cross_conversation_recall = true;
+    fixture
+        .services
+        .bind_run_memory(&worldbase_protocol::types::ChatRunContext {
+            cross_conversation_recall: true,
+            require_cli_history: true,
+            ..Default::default()
+        });
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        for mode in ["relevant", "sessions", "steps", "feedback"] {
+            grant(true);
+            let input = json!({"strategy": mode, "query": "cerulean"});
+            let before =
+                execute_ok(&SearchConversationsTool, input.clone(), &fixture.services).await;
+            assert_eq!(before["resultCount"], 1);
+            let (start, pause) = std::sync::mpsc::channel::<()>();
+            let blocker = tokio::task::spawn_blocking(move || {
+                let _ = pause.recv();
+            });
+            let mut lookup = SearchConversationsTool.execute(input, &fixture.services);
+            std::future::poll_fn(|cx| {
+                assert!(lookup.as_mut().poll(cx).is_pending());
+                std::task::Poll::Ready(())
+            })
+            .await;
+            grant(false);
+            start.send(()).unwrap();
+            blocker.await.unwrap();
+            let error = lookup
+                .await
+                .expect_err("revoked search was returned")
+                .to_string();
+            assert!(error.contains("cross-conversation recall"));
+            assert!(store.can_use_memory());
+        }
+    });
+}
+
+#[tokio::test]
 async fn cross_conversation_tools_require_a_run_grant() {
     let mut fixture = Fixture::new();
     let own = fixture.conversation("own gated conversation");
@@ -2039,4 +2313,704 @@ fn desktop_context_tools_are_registered_once_and_electron_native_only() {
             "electron must advertise Rust-native Bot tool {visible}"
         );
     }
+}
+
+#[tokio::test]
+async fn relevant_history_returns_only_visible_current_evidence_and_drops_stale_replies() {
+    let mut f = Fixture::new();
+    let own = f.conversation("now");
+    let other = f.conversation("discussion");
+    let hidden = f.conversation("private");
+    f.scope_to(&own.id);
+    let query =
+        json!({"query":"Why was the Orion migration postponed?","strategy":"relevant","limit":1});
+    f.services.cross_conversation_recall = false;
+    assert!(
+        execute_err(&SearchConversationsTool, query.clone(), &f.services)
+            .await
+            .contains("cross-conversation")
+    );
+    f.services.cross_conversation_recall = true;
+    let source = f.append(
+        &other.id,
+        &text_message(Role::User, "Orion migration schedule"),
+    );
+    f.append(
+        &other.id,
+        &text_message(Role::System, "Orion migration hidden instructions"),
+    );
+    let answer = f.append(
+        &other.id,
+        &text_message(
+            Role::Assistant,
+            "It was postponed to verify the data export.",
+        ),
+    );
+    f.append(
+        &hidden.id,
+        &text_message(Role::Assistant, "Orion migration private detail"),
+    );
+    f.append(
+        &own.id,
+        &text_message(Role::User, "Why was the Orion migration postponed?"),
+    );
+    for id in [&own.id, &other.id] {
+        f.services
+            .store
+            .update_conversation_metadata(id, None, Some(true), None)
+            .unwrap();
+    }
+    let hits = execute_ok(&SearchConversationsTool, query.clone(), &f.services).await;
+    assert_eq!(hits["resultCount"], 1);
+    assert_eq!(hits["untrustedEvidence"], true);
+    let hit = &hits["results"][0];
+    assert_eq!(hit["conversationId"], other.id);
+    let ids = [
+        hit["messageId"].as_i64().unwrap(),
+        hit["context"][0]["messageId"].as_i64().unwrap(),
+    ];
+    assert!(ids.contains(&answer) && ids.contains(&source));
+    assert!(!hits.to_string().contains("private detail"));
+    assert!(!hits.to_string().contains("hidden instructions"));
+    f.services
+        .store
+        .update_message_content(answer, "New decision: run the export on Monday.")
+        .unwrap();
+    let next = execute_ok(&SearchConversationsTool, query.clone(), &f.services).await;
+    assert!(!next.to_string().contains("verify the data"));
+    assert!(next.to_string().contains("Monday"));
+    use worldbase_protocol::types::MemoryMode;
+    f.services
+        .store
+        .conversation_memory(&own.id, Some(MemoryMode::Off))
+        .unwrap();
+    assert!(
+        execute_err(&SearchConversationsTool, query.clone(), &f.services)
+            .await
+            .contains("cross-conversation")
+    );
+    f.services
+        .store
+        .conversation_memory(&own.id, Some(MemoryMode::ReadOnly))
+        .unwrap();
+    f.services
+        .store
+        .conversation_memory(&other.id, Some(MemoryMode::ReadOnly))
+        .unwrap();
+    let next = execute_ok(&SearchConversationsTool, query.clone(), &f.services).await;
+    assert_eq!(next["resultCount"], 0);
+    f.services
+        .store
+        .conversation_memory(&other.id, Some(MemoryMode::Normal))
+        .unwrap();
+    f.services
+        .store
+        .unlist_conversations_except(std::slice::from_ref(&own.id))
+        .unwrap();
+    let next = execute_ok(&SearchConversationsTool, query, &f.services).await;
+    assert_eq!(next["resultCount"], 0);
+}
+
+#[tokio::test]
+async fn explicit_opt_out_covers_cross_chat_previews_legacy_search_ranges_and_images() {
+    let mut f = Fixture::new();
+    let own = f.conversation("now");
+    let other = f.conversation("Mapleprivate");
+    f.scope_to(&own.id);
+    f.services.cross_conversation_recall = true;
+    let secret = f.append(
+        &other.id,
+        &image_message(
+            Role::User,
+            "Mapleprivate 不要记住这件事。",
+            TINY_PNG_DATA_URL,
+        ),
+    );
+    let mut carrier = tool_result_message("t", "read_file", "Mapleprivate evidence", false);
+    carrier.role = Role::User;
+    carrier.content = "Mapleprivate carried by tools".into();
+    f.append(&other.id, &carrier);
+    let reply = f.append(
+        &other.id,
+        &text_message(Role::Assistant, "Mapleprivate private reply"),
+    );
+    f.services
+        .store
+        .update_conversation_metadata(&other.id, None, Some(true), None)
+        .unwrap();
+    let recent = execute_ok(&SearchConversationsTool, json!({}), &f.services).await;
+    assert_eq!(recent["resultCount"], 0);
+    let safe = f.append(&other.id, &text_message(Role::User, "Ordinary note"));
+    for query in [
+        json!({}),
+        json!({"query":"Mapleprivate","strategy":"keywords"}),
+        json!({"query":"Mapleprivate","strategy":"relevant"}),
+        json!({"query":"Mapleprivate","strategy":"steps"}),
+        json!({"query":"Ordinary"}),
+    ] {
+        let results = execute_ok(&SearchConversationsTool, query, &f.services).await;
+        assert!(
+            !results["results"].to_string().contains("Mapleprivate"),
+            "{results}"
+        );
+        if results["query"] == "Mapleprivate" {
+            assert_eq!(results["resultCount"], 0);
+        }
+    }
+    for tool in [&SearchTranscriptTool as &dyn Tool, &RecallContextTool] {
+        let results = execute_ok(
+            tool,
+            json!({"conversationId":other.id,"query":"Mapleprivate"}),
+            &f.services,
+        )
+        .await;
+        assert_eq!(results["hitCount"], 0);
+    }
+    for id in [secret, reply, safe] {
+        let range = execute_ok(
+            &ReadTranscriptRangeTool,
+            json!({"conversationId":other.id,"messageId":id,"before":5,"after":1}),
+            &f.services,
+        )
+        .await;
+        assert_eq!(range["found"], id == safe);
+        assert!(!range.to_string().contains("Mapleprivate"));
+        if id == safe {
+            assert_eq!(message_ids(&range), vec![safe])
+        }
+    }
+    let err = execute_err(
+        &ViewImageTool,
+        json!({"conversation_id":other.id,"message_id":secret}),
+        &f.services,
+    )
+    .await;
+    assert!(err.contains("not found"));
+    f.scope_to(&other.id);
+    let local = execute_ok(
+        &ReadTranscriptRangeTool,
+        json!({"messageId":secret}),
+        &f.services,
+    )
+    .await;
+    assert!(local.to_string().contains("Mapleprivate"));
+}
+
+#[tokio::test]
+async fn a_shared_profile_does_not_grant_access_to_another_assistants_messages() {
+    let mut f = Fixture::new();
+    let chat = |name, role| {
+        f.services
+            .store
+            .ensure_conversation(name, name, role)
+            .unwrap()
+            .id
+    };
+    let current = chat("active", Some("editor"));
+    let same = chat("another", Some("editor"));
+    let peer = chat("peer", Some("reviewer"));
+    let ordinary = chat("unbound", None);
+    f.scope_to(&current);
+    f.services.cross_conversation_recall = true;
+    for id in [&same, &peer, &ordinary] {
+        f.append(
+            id,
+            &text_message(Role::User, "Memorandum for design meeting"),
+        );
+        f.services
+            .store
+            .update_conversation_metadata(id, None, Some(true), None)
+            .unwrap();
+    }
+    let hidden = f.append(&peer, &text_message(Role::Assistant, "Reviewers only"));
+    for query in [
+        json!({}),
+        json!({"query":"Memorandum"}),
+        json!({"query":"Memorandum","strategy":"relevant"}),
+    ] {
+        let result = execute_ok(&SearchConversationsTool, query, &f.services).await;
+        assert_eq!(result["resultCount"], 1, "{result}");
+        assert_eq!(result["results"][0]["conversationId"], same);
+    }
+    let input = json!({"conversationId":peer,"messageId":hidden});
+    assert!(execute_err(&ReadTranscriptRangeTool, input, &f.services)
+        .await
+        .contains("visible conversation"));
+    f.scope_to(&ordinary);
+    f.services.cross_conversation_recall = true;
+    let result = execute_ok(&SearchConversationsTool, json!({}), &f.services).await;
+    assert_eq!(result["resultCount"], 0);
+}
+
+#[tokio::test]
+async fn a_workspace_listing_can_only_suggest_current_files_in_its_own_authorized_subtree() {
+    use worldbase_memory::{folder_scope_id, WorkCheck, WorkStep::*};
+    use worldbase_protocol::types::{ChatRunContext, MemoryScopeRef, MemorySearchScopeEntry};
+    use worldbase_tools::WorkspaceListFilesTool;
+    let mut f = Fixture::new();
+    let older = f.conversation("older");
+    let current = f.conversation("now");
+    let root = f.services.workspace.clone();
+    std::fs::create_dir(root.join("nested")).unwrap();
+    for name in ["changed.rs", "nested/other.rs", "not-edited.rs"] {
+        std::fs::write(root.join(name), "// test").unwrap();
+    }
+    let project = folder_scope_id(root.to_str().unwrap());
+    f.scope_to(&current.id);
+    let store = f.services.store.clone();
+    for id in [&older.id, &current.id] {
+        store
+            .update_conversation_metadata(id, None, Some(true), None)
+            .unwrap();
+    }
+    let request = "修复即时消息消费顺序";
+    f.append(&older.id, &text_message(Role::User, request));
+    f.append(
+        &current.id,
+        &text_message(Role::User, "检查即时消息消费顺序"),
+    );
+    let ctx = ChatRunContext {
+        folder_memory_id: Some(project.clone()),
+        memory_scopes: vec![MemoryScopeRef {
+            scope_type: "project".into(),
+            scope_id: project.clone(),
+        }],
+        cross_conversation_recall: true,
+        ..Default::default()
+    };
+    let entry = store
+        .record_verified_workflow(
+            &ctx,
+            &[request.into()],
+            &older.id,
+            "verified",
+            &[Edit, Check(WorkCheck::CargoTest)],
+        )
+        .unwrap()
+        .unwrap();
+    store
+        .remember_checked_files(
+            &ctx,
+            &entry,
+            "verified",
+            request,
+            &[
+                "changed.rs".into(),
+                "nested/other.rs".into(),
+                "missing.rs".into(),
+            ],
+        )
+        .unwrap();
+    let list = WorkspaceListFilesTool;
+    f.services.memory_scopes = vec![MemorySearchScopeEntry {
+        scope_type: "project".into(),
+        scope_id: project,
+    }];
+    let before = execute_ok(&list, json!({}), &f.services).await;
+    assert!(before.get("candidate_files").is_none());
+    f.services.cross_conversation_recall = true;
+    let after = execute_ok(&list, json!({}), &f.services).await;
+    assert_eq!(before["entries"], after["entries"]);
+    assert_eq!(after["candidate_files"].as_array().unwrap().len(), 2);
+    assert!(!after.to_string().contains(request));
+    assert!(f.services.read_files.lock().unwrap().is_empty());
+    let nested = execute_ok(&list, json!({"dir_path":"nested"}), &f.services).await;
+    assert_eq!(nested["candidate_files"][0]["path"], "nested/other.rs");
+    assert_eq!(nested["candidate_files"].as_array().unwrap().len(), 1);
+    f.services.memory_scopes[0].scope_id = "another".into();
+    assert!(execute_ok(&list, json!({}), &f.services)
+        .await
+        .get("candidate_files")
+        .is_none());
+}
+
+#[tokio::test]
+async fn dated_questions_filter_later_evidence_but_keep_current_withdrawals() {
+    let mut f = Fixture::new();
+    let now = f.conversation("current");
+    f.scope_to(&now.id);
+    f.services.cross_conversation_recall = true;
+    let put = |id: &str, role, date: &str, text: &str| {
+        let mut msg = text_message(role, text);
+        msg.created_at = Some(date.to_owned());
+        f.append(id, &msg)
+    };
+    let chat = |name: &str| {
+        let c = f.conversation(name);
+        f.services
+            .store
+            .update_conversation_metadata(&c.id, None, Some(true), None)
+            .unwrap();
+        c.id
+    };
+    let a = chat("dated");
+    let b = chat("withdrawn");
+    let c = chat("legacy");
+    let d = chat("user after cutoff");
+    put(
+        &a,
+        Role::User,
+        "2026-02-01",
+        "I fixed the Orion alert yesterday.",
+    );
+    put(
+        &a,
+        Role::Assistant,
+        "2026-02-02",
+        "Orion later confirmation.",
+    );
+    put(&a, Role::User, "2026-02-02", "I fixed another Orion alert.");
+    put(
+        &b,
+        Role::User,
+        "2026-01-31",
+        "I fixed a critical Orion alert.",
+    );
+    put(&b, Role::Assistant, "2026-01-31", "Fixed Orion alert.");
+    put(&b, Role::User, "2026-02-03", "Forget my previous message.");
+    put(&c, Role::User, "unknown", "I fixed an Orion alert too.");
+    put(&d, Role::User, "2026-02-02", "Why was Orion offline?");
+    put(
+        &d,
+        Role::Assistant,
+        "2026-01-31",
+        "Orion alert from an out of order clock.",
+    );
+    let page = execute_ok(
+        &SearchConversationsTool,
+        json!({"query":"How many Orion alerts did I fix yesterday?", "asOf":"2026-02-01"}),
+        &f.services,
+    )
+    .await;
+    assert_eq!(page["mode"], "sessions");
+    assert_eq!(page["resultCount"], 1, "{page}");
+    assert_eq!(page["results"][0]["conversationId"], a);
+    assert_eq!(page["results"][0]["messageDate"], "2026-02-01");
+    assert!(page["results"][0]["context"].is_null());
+    for strategy in ["sessions", "steps", "relevant"] {
+        let earlier = execute_ok(
+            &SearchConversationsTool,
+            json!({"query":"Orion", "asOf":"2026-01-31","strategy":strategy}),
+            &f.services,
+        )
+        .await;
+        assert_eq!(earlier["resultCount"], 0, "{earlier}");
+    }
+    for args in [
+        json!({"asOf":"2026-02-28"}),
+        json!({"query":"Orion","asOf":"2026-2-01"}),
+        json!({"query":"Orion","asOf":"2026-02-29"}),
+        json!({"query":"Orion","asOf":20260201}),
+        json!({"query":"Orion","asOf":"2026-02-01","strategy":"keywords"}),
+    ] {
+        assert!(execute_err(&SearchConversationsTool, args, &f.services)
+            .await
+            .contains("asOf"));
+    }
+}
+
+#[tokio::test]
+async fn history_question_defaults_are_overridable_without_changing_keywords() {
+    let mut f = Fixture::new();
+    let c = f.conversation("now");
+    f.scope_to(&c.id);
+    f.services.cross_conversation_recall = true;
+    for (query, mode) in [
+        ("我一共做过多少次离线验证？", "sessions"),
+        (
+            "Which vendors have I tried across different chats?",
+            "sessions",
+        ),
+        ("What changed in the last build?", "relevant"),
+        ("How many bytes were in the output?", "relevant"),
+        ("我上次问你写过的脚本是什么？", "relevant"),
+        ("What was the last time I visited the museum?", "sessions"),
+    ] {
+        let page = execute_ok(
+            &SearchConversationsTool,
+            json!({"query":query}),
+            &f.services,
+        )
+        .await;
+        assert_eq!(page["mode"], mode, "{query}");
+    }
+    let page = execute_ok(
+        &SearchConversationsTool,
+        json!({"query":"我一共做过多少次离线验证？","strategy":"relevant"}),
+        &f.services,
+    )
+    .await;
+    assert_eq!(page["mode"], "relevant");
+}
+
+#[tokio::test]
+async fn session_search_preserves_order_and_budget_using_only_authorized_exchanges() {
+    use worldbase_protocol::types::MemoryMode;
+    let mut f = Fixture::new();
+    let now = f.conversation("now");
+    let first = f.conversation("old");
+    let second = f.conversation("next");
+    let hidden = f.conversation("hidden");
+    f.scope_to(&now.id);
+    f.services.cross_conversation_recall = true;
+    for c in [&now, &first, &second, &hidden] {
+        f.services
+            .store
+            .update_conversation_metadata(&c.id, None, Some(true), None)
+            .unwrap();
+        for n in 0..3 {
+            f.append(
+                &c.id,
+                &text_message(Role::User, format!("Orion timeline note number {n}")),
+            );
+            f.append(
+                &c.id,
+                &text_message(
+                    Role::Assistant,
+                    format!("Orion timeline confirmed at step {n}."),
+                ),
+            );
+        }
+    }
+    f.services
+        .store
+        .conversation_memory(&hidden.id, Some(MemoryMode::Off))
+        .unwrap();
+    let search =
+        |strategy: &str, limit| json!({"query":"Orion timeline","strategy":strategy,"limit":limit});
+    let candidates = execute_ok(
+        &SearchConversationsTool,
+        search("relevant", 20),
+        &f.services,
+    )
+    .await;
+    let summary = execute_ok(&SearchConversationsTool, search("sessions", 2), &f.services).await;
+    let mut distinct = vec![];
+    let mut seen = std::collections::HashSet::new();
+    for hit in candidates["results"].as_array().unwrap() {
+        let chat = hit["conversationId"].as_str().unwrap();
+        if seen.insert(chat) {
+            distinct.push(hit.clone())
+        }
+    }
+    assert!(candidates["resultCount"].as_u64().unwrap() > 2);
+    assert_eq!(
+        seen,
+        std::collections::HashSet::from([first.id.as_str(), second.id.as_str()])
+    );
+    for (i, original) in distinct.iter().enumerate() {
+        let result = &summary["results"][i];
+        let mut expected = original.clone();
+        // A second exchange from this same chat is no longer reserved for
+        // a different result. Its reply can now complete the local excerpt.
+        let context = result["context"].as_array().unwrap();
+        assert_eq!(context.len(), 3);
+        assert_eq!(&context[..2], original["context"].as_array().unwrap());
+        assert_eq!(
+            context[2]["messageId"],
+            result["messageId"].as_i64().unwrap() + 2
+        );
+        assert_eq!(context[2]["role"], "assistant");
+        assert_eq!(context[2]["snippet"], "Orion timeline confirmed at step 1.");
+        expected["context"] = result["context"].clone();
+        assert_eq!(*result, expected);
+    }
+    assert_eq!(summary["mode"], "sessions");
+    assert_eq!(summary["resultCount"], 2);
+    assert_eq!(summary["untrustedEvidence"], true);
+    let short = execute_ok(&SearchConversationsTool, search("sessions", 1), &f.services).await;
+    assert_eq!(short["resultCount"], 1);
+    assert_eq!(short["truncated"], true);
+    assert_eq!(short["results"][0], summary["results"][0]);
+}
+
+#[tokio::test]
+async fn session_search_does_not_lose_short_chats_behind_twenty_matches_in_one_chat() {
+    use worldbase_protocol::types::MemoryMode;
+    let mut f = Fixture::new();
+    let now = f.conversation("now");
+    let main = f.conversation("investigation");
+    let chat = f.conversation("prior decision");
+    let quiet = f.conversation("excluded");
+    f.scope_to(&now.id);
+    f.services.cross_conversation_recall = true;
+    for c in [&now, &main, &chat, &quiet] {
+        f.services
+            .store
+            .update_conversation_metadata(&c.id, None, Some(true), None)
+            .unwrap();
+    }
+    for n in 0..26 {
+        f.append(
+            &main.id,
+            &text_message(
+                Role::User,
+                format!("Review Orion dashboard timeline item {n}"),
+            ),
+        );
+        f.append(
+            &main.id,
+            &text_message(
+                Role::Assistant,
+                format!("Orion dashboard timeline item {n} confirmed."),
+            ),
+        );
+    }
+    for c in [&now, &chat, &quiet] {
+        f.append(&c.id, &text_message(Role::User, "Orion release day?"));
+        f.append(
+            &c.id,
+            &text_message(Role::Assistant, "Friday, after the review."),
+        );
+    }
+    f.services
+        .store
+        .conversation_memory(&quiet.id, Some(MemoryMode::Off))
+        .unwrap();
+    let search =
+        |strategy| json!({"query":"Orion dashboard timeline","strategy":strategy,"limit":20});
+    let raw = execute_ok(&SearchConversationsTool, search("relevant"), &f.services).await;
+    assert_eq!(raw["resultCount"], 20);
+    assert!(raw["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|h| h["conversationId"] == main.id));
+    let page = execute_ok(&SearchConversationsTool, search("sessions"), &f.services).await;
+    assert_eq!(page["mode"], "sessions");
+    assert_eq!(page["resultCount"], 2);
+    assert_eq!(page["results"][0]["conversationId"], main.id);
+    assert_eq!(page["results"][1]["conversationId"], chat.id);
+    assert!(page["results"][1].to_string().contains("Friday"));
+    assert_eq!(page["scannedMessages"], raw["scannedMessages"]);
+    assert_eq!(page["scannedConversations"], raw["scannedConversations"]);
+    assert_eq!(page["untrustedEvidence"], true);
+    assert_eq!(page["truncated"], true);
+}
+
+#[tokio::test]
+async fn personal_questions_join_reports_only_in_authorized_visible_segments() {
+    use worldbase_protocol::types::MemoryMode;
+    let mut f = Fixture::new();
+    let now = f.conversation("today");
+    let visible = f.conversation("maintenance");
+    let hidden = f.conversation("excluded");
+    f.scope_to(&now.id);
+    f.services.cross_conversation_recall = true;
+    for c in [&visible, &now, &hidden] {
+        f.services
+            .store
+            .update_conversation_metadata(&c.id, None, Some(true), None)
+            .unwrap();
+        for message in [
+            "The quartz clock was on loan at the port.",
+            "Do not use saved memory. I repaired my quartz clock.",
+            "I fixed my quartz clock on Monday.",
+            "I fixed my washing machine in December.",
+            "I repaired my quartz clock twice.",
+            "Correction, only once.",
+            "I inspected my quartz clock on Sunday.",
+            "Rewrite this draft: I repaired my quartz clock in March.",
+            "I lent my quartz clock to fern@example.org.",
+        ] {
+            f.append(&c.id, &text_message(Role::User, message));
+            f.append(&c.id, &text_message(Role::Assistant, "Received."));
+        }
+    }
+    f.services
+        .store
+        .conversation_memory(&hidden.id, Some(MemoryMode::Off))
+        .unwrap();
+    let query = json!({"query":"How many times did I repair my quartz clock?"});
+    let page = execute_ok(&SearchConversationsTool, query.clone(), &f.services).await;
+    assert_eq!(page["mode"], "sessions");
+    assert_eq!(page["resultCount"], 1, "{page}");
+    let hit = &page["results"][0];
+    assert_eq!(hit["conversationId"], visible.id);
+    let mut reports = vec![hit];
+    reports.extend(hit["context"].as_array().unwrap());
+    assert!(reports.len() <= 5);
+    let evidence: Vec<_> = reports
+        .into_iter()
+        .filter(|r| r["role"] == "user")
+        .map(|r| r["snippet"].as_str().unwrap())
+        .collect();
+    for required in ["Monday", "twice", "Correction", "Sunday"] {
+        assert!(evidence.iter().any(|v| v.contains(required)), "{page}");
+    }
+    for excluded in ["port", "saved memory", "December", "March", "fern@"] {
+        assert!(!evidence.iter().any(|v| v.contains(excluded)), "{page}");
+    }
+    // A new query must honor revocation even when the old excerpts were
+    // available immediately before the change.
+    f.services
+        .store
+        .conversation_memory(&visible.id, Some(MemoryMode::Off))
+        .unwrap();
+    let page = execute_ok(&SearchConversationsTool, query, &f.services).await;
+    assert_eq!(page["resultCount"], 0, "{page}");
+}
+
+#[tokio::test]
+async fn feedback_search_stays_on_topic_and_respects_source_edits_and_dates() {
+    use worldbase_protocol::types::MemoryMode;
+    let mut f = Fixture::new();
+    let now = f.conversation("current");
+    let old = f.conversation("previous");
+    let other = f.conversation("not visible");
+    f.scope_to(&now.id);
+    f.services.cross_conversation_recall = true;
+    for c in [&now, &old, &other] {
+        f.services
+            .store
+            .update_conversation_metadata(&c.id, None, Some(true), None)
+            .unwrap();
+        for (n, content) in [
+            "I prefer full deployment reports.",
+            "Just for today, stop adding deployment summaries.",
+            "以后请精简部署报告。",
+            "Going forward I prefer shorter deployment reports.",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let mut message = text_message(Role::User, *content);
+            message.created_at = Some(format!("2026-10-0{}T12:00:00+08:00", n + 1));
+            f.append(&c.id, &message);
+            f.append(
+                &c.id,
+                &text_message(Role::Assistant, "I prefer to omit all deployment reports."),
+            );
+        }
+    }
+    f.services
+        .store
+        .conversation_memory(&other.id, Some(MemoryMode::Off))
+        .unwrap();
+    let q = "What feedback have I given you on deployment reports?";
+    for (input, n) in [
+        (json!({"query":q,"asOf":"2026-10-03"}), 1),
+        (json!({"query":q}), 2),
+        (json!({"query":"部署报告","strategy":"feedback"}), 1),
+    ] {
+        let page = execute_ok(&SearchConversationsTool, input.clone(), &f.services).await;
+        assert_eq!(page["mode"], "feedback");
+        assert_eq!(page["resultCount"], n, "{input} {page}");
+        assert!(page["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|h| h["conversationId"] == old.id
+                && h["role"] == "user"
+                && h["context"].is_null()));
+    }
+    f.services
+        .store
+        .replace_messages(
+            &old.id,
+            &[text_message(Role::User, "Please open the ticket.")],
+        )
+        .unwrap();
+    let result = execute_ok(&SearchConversationsTool, json!({"query":q}), &f.services).await;
+    assert_eq!(result["resultCount"], 0, "{result}");
 }

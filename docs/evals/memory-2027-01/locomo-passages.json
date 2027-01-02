@@ -1,0 +1,97 @@
+{
+  "dataset_sha256": "79fa87e90f04081343b8c8debecb80a9a6842b76a7aa537dc9fdf651ea698ff4",
+  "cases_sha256": "9f710ea4345813015ed84db1fba326e0984a05f95fd7b2b9d1576dae9d99af67",
+  "published": "https://raw.githubusercontent.com/rohitg00/agentmemory/39f0840aff342e2c2befbdc568b970218456ed40/website/public/retrieval-0.9.37.json",
+  "external_sha256": "e44d555476fbc6eacd08737de7ab56df95b87decedd6658826b7efe4057838f7",
+  "peer_revision": "6b6f8a007f1cbc30c2b599c0214c3fe286fb2b01",
+  "scope": "top5",
+  "groups": 10,
+  "counts": {
+    "turns": 5882,
+    "captions": 1226,
+    "empty": 4,
+    "adversarial": 446,
+    "unresolved": 5
+  },
+  "search_mode": "lexical",
+  "inputs_sha256": "e67c99ba4285c384680e6610c73e8e4b2dc7296651044736a0487f7f84d8dc4e",
+  "results_sha256": "5f9d713b3ad6118d071b2340cc5cc97d358e73fb67aba93544b6264dd8ccadef",
+  "binary_sha256": "f3be7542f4998e4f3f209f109712ecf4932213ce3207045d62a8b1a630e5f43a",
+  "scores": {
+    "overall": {
+      "n": 1531,
+      "covered": 941,
+      "empty": 0
+    },
+    "multi-hop": {
+      "n": 279,
+      "covered": 43,
+      "empty": 0
+    },
+    "temporal": {
+      "n": 320,
+      "covered": 224,
+      "empty": 0
+    },
+    "open-domain": {
+      "n": 92,
+      "covered": 21,
+      "empty": 0
+    },
+    "single-hop": {
+      "n": 840,
+      "covered": 653,
+      "empty": 0
+    }
+  },
+  "external": {
+    "AgentMemory": 859,
+    "Mem0": 822,
+    "Supermemory Local": 680,
+    "LangGraph": 671,
+    "Hindsight": 350,
+    "SQLite FTS5": 655,
+    "AgentMemory 0.9.36": 758
+  },
+  "baseline": {
+    "binary_sha256": "861be7b2474928b3e6df877076f3868f774b3dbd73f0543ffcd76ba62a99c90e",
+    "results_sha256": "a5a3fc0c7c9e0dd181de378df76a66773a5c90941c917b6710d8ef77eb7424ac",
+    "scores": {
+      "overall": {
+        "n": 1531,
+        "covered": 882,
+        "empty": 0
+      },
+      "multi-hop": {
+        "n": 279,
+        "covered": 35,
+        "empty": 0
+      },
+      "temporal": {
+        "n": 320,
+        "covered": 208,
+        "empty": 0
+      },
+      "open-domain": {
+        "n": 92,
+        "covered": 15,
+        "empty": 0
+      },
+      "single-hop": {
+        "n": 840,
+        "covered": 624,
+        "empty": 0
+      }
+    }
+  },
+  "change": {
+    "n": 1531,
+    "wins": 92,
+    "losses": 33,
+    "conversations": 10,
+    "interval95_pp": [
+      2.97,
+      4.65
+    ]
+  }
+}

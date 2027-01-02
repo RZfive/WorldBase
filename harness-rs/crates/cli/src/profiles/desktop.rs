@@ -55,7 +55,7 @@ fn has_profile(path: &Path) -> bool {
     .any(|name| path.join(name).exists())
 }
 
-fn text(value: &Value) -> &str {
+pub(super) fn text(value: &Value) -> &str {
     value.as_str().unwrap_or_default().trim()
 }
 
@@ -76,7 +76,7 @@ fn protocol<'a>(row: &'a Value, base_url: &str) -> &'a str {
     }
 }
 
-fn read_settings(dir: &Path) -> Result<Option<Value>> {
+pub(super) fn read_settings(dir: &Path) -> Result<Option<Value>> {
     let bytes = match std::fs::read(dir.join("settings.json")) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),

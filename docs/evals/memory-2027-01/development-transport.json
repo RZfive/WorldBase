@@ -1,0 +1,17 @@
+{
+  "build": "36b794fd15b2a4201d0ee439b1e12c3009d0cf292150b594b6bc48cc29521bdc",
+  "limit": 8,
+  "matching": 24,
+  "matching_nonempty": 24,
+  "model_calls": 0,
+  "n": 24,
+  "panel": "development",
+  "protocol": "940c21249ea749d68a4c8929fdb60fcbffb4207117d6ec8aedcc88768a0efe68",
+  "sample": "7263abc745054a196efa59df4f9797541e3ba0ce439f1df2d95f3c4ad1b401d5",
+  "strategy": "steps",
+  "trace": "d00942aaabfa0e690b18a79d9c1986cd69b3988121c04b8e98fc091dfd72806a",
+  "with_sessions": {
+    "cli": 24,
+    "desktop": 24
+  }
+}

@@ -16,27 +16,54 @@ use worldbase_protocol::types::{
     WorkspaceMemoryEntry, WorkspaceMemorySearchOptions,
 };
 
+mod cli_memory;
 mod compaction;
 mod compaction_metrics;
+mod consolidation;
 mod context_store;
+mod device;
 mod embedding;
 mod embedding_service;
 mod embedding_store;
+mod history_consent;
+pub use history_consent::memory_turn_opt_out;
 mod ingest;
+mod reranker;
+pub use ingest::rules::{
+    progress_report_only, standalone_default_scope, standalone_workflow_scope,
+};
 pub use ingest::selected_statement;
+pub use worldbase_privacy::memory_window;
 mod lifecycle;
 mod lightapps;
+mod local_model;
+pub use local_model::LocalModel;
 #[cfg(any(target_os = "android", target_os = "ios", all(test, unix)))]
 mod mobile_providers;
+mod preferences;
 mod privacy;
+mod profile;
+mod reflection;
+pub use preferences::{
+    ConversationMemoryReview, MemoryPreferences, MemoryPreferencesUpdate, MemorySettings,
+    SearchMode,
+};
+pub use profile::{memory_insights, MemoryInsight};
+pub use reflection::is_reflection_withdrawal;
 mod room_store;
 mod search;
 mod transcript_store;
 mod vector;
+mod workflow;
 pub use compaction::MemoryCompactionJob;
 pub use compaction_metrics::CompactionMetricRecord;
 pub use context_store::StoredCompactionCheckpoint;
-pub use ingest::{memory_needs_repair, model_memory_details};
+pub use ingest::{memory_needs_repair, model_memory_details, model_memory_quote};
+pub use workflow::files::{folder_scope_id, rank_project_files, FileHint};
+pub use workflow::{
+    apply_scoped_defaults, filter_rules, is_procedure_evidence, is_project_checkpoint, WorkCheck,
+    WorkStep,
+};
 
 // Match Electron's COMPANION_PREFIX. Keep the transcript available to its
 // owner, but never include it in ordinary history or cross-chat recall.
@@ -54,19 +81,25 @@ pub fn is_companion_conversation(id: &str) -> bool {
 
 /// Keep explicit tool saves and post-turn ingestion on the same opt-out rule.
 pub fn memory_write_opt_out(text: &str) -> bool {
-    ingest::storage_opt_out(text)
+    ingest::storage_opt_out(text) || ingest::supplied_text(text)
+}
+
+pub fn is_direct_memory_withdrawal(text: &str) -> bool {
+    history_consent::removal(text).is_some()
 }
 
 pub use search::{
-    filter_current_corrections, filter_project_corrections, is_personal_memory_query,
-    merge_memory_recall, personal_profile_category_terms, IdentityQuery,
+    filter_current_corrections, filter_project_corrections, filter_reference_background,
+    is_open_reference, is_personal_memory_query, merge_memory_recall,
+    personal_profile_category_terms, EpisodeIndex, EpisodePage, IdentityQuery, LocalRecall,
+    RecallView,
 };
-pub use transcript_store::TranscriptHit;
+pub use transcript_store::{ChatTextPage, CrossChatView, TranscriptHit};
 
 pub use embedding::{
     EmbeddingProvider, FakeEmbeddingProvider, OpenAIEmbeddingProvider, EMBEDDING_PREPROCESS_VERSION,
 };
-pub use embedding_service::MemoryEmbeddingQueue;
+pub use embedding_service::{MemoryEmbeddingQueue, QueryPermit, QuerySource, QueryVector};
 pub use vector::VectorIndex;
 
 pub struct Store {
@@ -81,6 +114,9 @@ pub struct Store {
     memory_conn: Mutex<Connection>,
     /// The shared vector index belongs beside the database opened by memory_conn.
     memory_path: PathBuf,
+    device: device::Device,
+    projections: Mutex<local_model::ProjectionCache>,
+    prompt_receipts: Mutex<VecDeque<preferences::PromptReceipt>>,
     memory_compaction_status: Mutex<MemoryCompactionStatus>,
     studio_task_activity: Mutex<VecDeque<(String, serde_json::Value)>>,
 }
@@ -320,7 +356,8 @@ impl Store {
                 parts_json TEXT NOT NULL DEFAULT '[]',
                 tool_calls_json TEXT NOT NULL DEFAULT '[]',
                 tool_results_json TEXT NOT NULL DEFAULT '[]',
-                created_at TEXT NOT NULL
+                created_at TEXT NOT NULL,
+                memory_withheld INTEGER NOT NULL DEFAULT 0
             );
             CREATE INDEX IF NOT EXISTS idx_messages_conversation ON messages(conversation_id, id);
 
@@ -476,8 +513,11 @@ impl Store {
                 "ALTER TABLE conversations ADD COLUMN forked_from_message_id INTEGER",
                 "ALTER TABLE conversations ADD COLUMN fork_depth INTEGER NOT NULL DEFAULT 0",
                 "ALTER TABLE conversations ADD COLUMN catalog_listed INTEGER NOT NULL DEFAULT 0",
+                "ALTER TABLE conversations ADD COLUMN reflection_cutoff INTEGER NOT NULL DEFAULT 0",
+                "ALTER TABLE conversations ADD COLUMN memory_mode TEXT NOT NULL DEFAULT 'normal'",
                 "ALTER TABLE conversations ADD COLUMN catalog_mirror_only INTEGER NOT NULL DEFAULT 0",
                 "ALTER TABLE messages ADD COLUMN parts_json TEXT NOT NULL DEFAULT '[]'",
+                "ALTER TABLE messages ADD COLUMN memory_withheld INTEGER NOT NULL DEFAULT 0",
                 "ALTER TABLE images ADD COLUMN folder TEXT NOT NULL DEFAULT ''",
                 "ALTER TABLE images ADD COLUMN tags TEXT NOT NULL DEFAULT ''",
                 "ALTER TABLE agents ADD COLUMN reasoning_strength TEXT NOT NULL DEFAULT 'medium'",
@@ -498,6 +538,8 @@ impl Store {
             )?;
         }
 
+        reflection::guard_sources(&conn)?;
+        cli_memory::migrate(&conn)?;
         context_store::migrate_context_store(&conn)?;
         transcript_store::migrate_transcript_store(&conn)?;
 
@@ -571,6 +613,9 @@ impl Store {
         Self::migrate_shared_memory_schema(&memory_conn)?;
         embedding_store::compact_embedding_history(&memory_conn)?;
         lifecycle::identify_legacy_entries(&memory_conn)?;
+        consolidation::upgrade(&memory_conn)?;
+        preferences::migrate(&memory_conn)?;
+        reflection::migrate(&memory_conn)?;
 
         Ok(Self {
             conn: Mutex::new(conn),
@@ -578,6 +623,9 @@ impl Store {
             redactions: Mutex::default(),
             memory_conn: Mutex::new(memory_conn),
             memory_path,
+            device: device::Device::default(),
+            projections: Mutex::default(),
+            prompt_receipts: Mutex::default(),
             memory_compaction_status: Mutex::new(empty_memory_compaction_status()),
             studio_task_activity: Mutex::default(),
         })
@@ -595,8 +643,10 @@ impl Store {
             "ALTER TABLE memory_entries ADD COLUMN last_confirmed_at TEXT",
             "ALTER TABLE memory_entries ADD COLUMN expires_at TEXT",
             "ALTER TABLE memory_entries ADD COLUMN source_text TEXT",
+            "ALTER TABLE memory_entries ADD COLUMN source_predicate TEXT",
             "ALTER TABLE memory_entries ADD COLUMN origin TEXT NOT NULL DEFAULT 'legacy'",
             "ALTER TABLE memory_entries ADD COLUMN fact_key TEXT",
+            "ALTER TABLE memory_entries ADD COLUMN revision INTEGER NOT NULL DEFAULT 1",
         ] {
             let _ = conn.execute(statement, []);
         }
@@ -604,6 +654,70 @@ impl Store {
             r#"
             CREATE INDEX IF NOT EXISTS idx_memory_facts
                 ON memory_entries(scope_type, scope_id, fact_key);
+            CREATE TABLE IF NOT EXISTS memory_receipts (
+                entry_id TEXT NOT NULL,
+                run_hash BLOB NOT NULL,
+                UNIQUE(entry_id, run_hash)
+            );
+            CREATE TABLE IF NOT EXISTS memory_source_links (
+                entry_id TEXT NOT NULL,
+                run_hash BLOB NOT NULL,
+                message_id INTEGER NOT NULL,
+                proof BLOB NOT NULL CHECK(length(proof)=32),
+                UNIQUE(entry_id,run_hash)
+            );
+            CREATE INDEX IF NOT EXISTS idx_memory_source_message
+                ON memory_source_links(message_id);
+            CREATE TRIGGER IF NOT EXISTS remove_source_link
+            AFTER DELETE ON memory_receipts BEGIN
+                DELETE FROM memory_source_links WHERE entry_id=old.entry_id AND run_hash=old.run_hash;
+            END;
+            CREATE TABLE IF NOT EXISTS memory_answer_links (
+                entry_id TEXT NOT NULL,
+                message_id INTEGER NOT NULL,
+                answer_id INTEGER NOT NULL,
+                proof BLOB NOT NULL CHECK(length(proof)=32),
+                UNIQUE(entry_id,message_id)
+            );
+            CREATE TRIGGER IF NOT EXISTS delete_answer_links
+            AFTER DELETE ON memory_entries BEGIN
+                DELETE FROM memory_answer_links WHERE entry_id=old.id;
+            END;
+            CREATE TABLE IF NOT EXISTS memory_file_evidence (
+                entry_id TEXT NOT NULL,
+                run_hash BLOB NOT NULL,
+                revision INTEGER NOT NULL,
+                message_id INTEGER NOT NULL,
+                proof BLOB NOT NULL,
+                paths BLOB NOT NULL CHECK(length(paths) BETWEEN 32 AND 640),
+                created_at TEXT NOT NULL,
+                UNIQUE(entry_id,run_hash)
+            );
+            CREATE TRIGGER IF NOT EXISTS delete_file_evidence
+            AFTER DELETE ON memory_receipts BEGIN
+                DELETE FROM memory_file_evidence WHERE entry_id=old.entry_id AND run_hash=old.run_hash;
+            END;
+            CREATE TRIGGER IF NOT EXISTS expire_file_evidence
+            AFTER UPDATE OF revision,status,origin ON memory_entries
+            WHEN new.revision<>old.revision OR new.status<>'active' OR new.origin<>'automatic' BEGIN
+                DELETE FROM memory_file_evidence WHERE entry_id=old.id;
+            END;
+            CREATE TABLE IF NOT EXISTS memory_retired_runs (
+                fingerprint BLOB NOT NULL UNIQUE
+            );
+            CREATE TABLE IF NOT EXISTS memory_workflow_candidates (
+                entry_id TEXT PRIMARY KEY,
+                steps TEXT NOT NULL,
+                expires_at TEXT NOT NULL
+            );
+            CREATE TRIGGER IF NOT EXISTS delete_workflow_candidates
+            AFTER DELETE ON memory_entries BEGIN
+                DELETE FROM memory_workflow_candidates WHERE entry_id=old.id;
+            END;
+            CREATE TRIGGER IF NOT EXISTS delete_memory_receipts
+            AFTER DELETE ON memory_entries BEGIN
+                DELETE FROM memory_receipts WHERE entry_id=old.id;
+            END;
             CREATE TABLE IF NOT EXISTS memory_events (
                 id TEXT PRIMARY KEY,
                 entry_id TEXT,
@@ -1018,12 +1132,21 @@ impl Store {
         title: &str,
         agent_id: Option<&str>,
     ) -> Result<ConversationMeta> {
+        self.create_conversation_with_memory(title, agent_id, Default::default())
+    }
+
+    pub fn create_conversation_with_memory(
+        &self,
+        title: &str,
+        agent_id: Option<&str>,
+        mode: worldbase_protocol::types::MemoryMode,
+    ) -> Result<ConversationMeta> {
         let id = uuid::Uuid::new_v4().to_string();
         let ts = now_ts();
         let conn = self.conn.lock().unwrap();
         conn.execute(
-            "INSERT INTO conversations (id, title, agent_id, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![id, title, agent_id, ts, ts],
+            "INSERT INTO conversations (id, title, agent_id, created_at, updated_at,memory_mode) VALUES (?1, ?2, ?3, ?4, ?5,?6)",
+            params![id, title, agent_id, ts, ts, preferences::mode_name(mode)?],
         )?;
         Ok(ConversationMeta {
             id,
@@ -1059,6 +1182,7 @@ impl Store {
                 params![id, agent_id],
             )?;
         }
+        cli_memory::protect(&conn, id)?;
         drop(conn);
         self.get_conversation(id)?
             .ok_or_else(|| anyhow::anyhow!("conversation was not created"))
@@ -1083,8 +1207,8 @@ impl Store {
             .unwrap_or(0);
         let conn = self.conn.lock().unwrap();
         conn.execute(
-            "INSERT INTO conversations (id, title, agent_id, created_at, updated_at, forked_from_conversation_id, forked_from_message_id, fork_depth)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            "INSERT INTO conversations (id, title, agent_id, created_at, updated_at, forked_from_conversation_id, forked_from_message_id, fork_depth, memory_mode)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, COALESCE((SELECT memory_mode FROM conversations WHERE id=?6),'off'))",
             params![
                 id,
                 new_title,
@@ -1717,12 +1841,18 @@ impl Store {
     }
 
     pub fn delete_conversation(&self, id: &str) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
-        conn.execute(
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        cli_memory::retire_projection(&tx, id)?;
+        tx.execute(
             "DELETE FROM messages WHERE conversation_id = ?1",
             params![id],
         )?;
-        conn.execute("DELETE FROM conversations WHERE id = ?1", params![id])?;
+        tx.execute("DELETE FROM conversations WHERE id = ?1", params![id])?;
+        tx.commit()?;
+        drop(conn);
+        self.forget_reflection_source(id)?;
+        self.clear_prompt_receipt(id);
         Ok(())
     }
 
@@ -1739,8 +1869,19 @@ impl Store {
         let title = title.map(str::trim).filter(|value| !value.is_empty());
         let updated_at = updated_at.map(str::trim).filter(|value| !value.is_empty());
         let listed = listed.map(|value| if value { 1i64 } else { 0i64 });
-        let conn = self.conn.lock().unwrap();
-        let changed = conn.execute(
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        if listed == Some(0)
+            && cli_memory::original(id).is_some()
+            && tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM conversations WHERE id=?1 AND catalog_listed=1)",
+                [id],
+                |r| r.get::<_, bool>(0),
+            )?
+        {
+            cli_memory::retire_projection(&tx, id)?;
+        }
+        let changed = tx.execute(
             "UPDATE conversations
              SET title = COALESCE(?2, title),
                  catalog_listed = COALESCE(?3, catalog_listed),
@@ -1748,6 +1889,7 @@ impl Store {
              WHERE id = ?1",
             params![id, title, listed, updated_at],
         )?;
+        tx.commit()?;
         Ok(changed > 0)
     }
 
@@ -1756,17 +1898,37 @@ impl Store {
     /// generated conversations (group members, scheduled runs, ...) stay out.
     /// Older Electron catalogs may already have listed companion threads.
     pub fn list_catalog_conversations(&self, limit: u32) -> Result<Vec<ConversationMeta>> {
+        self.catalog_for_reader(None, limit)
+    }
+
+    /// Sharing a user preference or project default does not grant access
+    /// to another role's transcript. Apply this before the candidate limit.
+    pub fn related_conversations(
+        &self,
+        current: Option<&str>,
+        limit: u32,
+    ) -> Result<Vec<ConversationMeta>> {
+        self.catalog_for_reader(Some(current.unwrap_or_default()), limit)
+    }
+
+    fn catalog_for_reader(
+        &self,
+        reader: Option<&str>,
+        limit: u32,
+    ) -> Result<Vec<ConversationMeta>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
             "SELECT c.*, (SELECT COUNT(*) FROM messages m WHERE m.conversation_id = c.id) AS message_count
              FROM conversations c
              WHERE c.catalog_listed = 1
+               AND c.memory_mode = 'normal'
+               AND (?4 IS NULL OR COALESCE(c.agent_id,'')=COALESCE((SELECT agent_id FROM conversations WHERE id=?4),''))
                AND substr(ltrim(c.id, ?3), 1, length(?2)) <> ?2 COLLATE NOCASE
                AND NOT (c.id GLOB 'group-*' AND c.agent_id IS NOT NULL)
              ORDER BY c.updated_at DESC, c.rowid DESC LIMIT ?1",
         )?;
         let rows = stmt.query_map(
-            params![limit, COMPANION_PREFIX, ID_WHITESPACE],
+            params![limit, COMPANION_PREFIX, ID_WHITESPACE, reader],
             Self::row_to_meta,
         )?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -1777,20 +1939,32 @@ impl Store {
     /// cross-conversation listing visibility changes.
     pub fn unlist_conversations_except(&self, ids: &[String]) -> Result<u64> {
         let selected = serde_json::to_string(ids)?;
-        let conn = self.conn.lock().unwrap();
-        let changed = conn.execute(
-            "UPDATE conversations SET catalog_listed = 0
-             WHERE catalog_listed = 1
-               AND id NOT IN (SELECT value FROM json_each(?1))",
-            params![selected],
-        )?;
-        Ok(changed as u64)
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let mut changed = 0;
+        {
+            let mut stmt = tx.prepare(
+                "UPDATE conversations SET catalog_listed = 0
+                 WHERE catalog_listed = 1
+                   AND id NOT IN (SELECT value FROM json_each(?1)) RETURNING id",
+            )?;
+            for row in stmt.query_map([selected], |r| r.get::<_, String>(0))? {
+                cli_memory::retire_projection(&tx, &row?)?;
+                changed += 1;
+            }
+        }
+        tx.commit()?;
+        Ok(changed)
     }
 
     /// Whether a conversation is part of the user-visible catalog that
     /// cross-conversation tools may read. Internal group conversations stay
     /// excluded even if a catalog marker was set on the row.
     pub fn is_catalog_listed(&self, id: &str) -> Result<bool> {
+        self.catalog_access(None, id)
+    }
+
+    pub fn catalog_access(&self, reader: Option<&str>, id: &str) -> Result<bool> {
         if is_companion_conversation(id) {
             return Ok(false);
         }
@@ -1800,9 +1974,11 @@ impl Store {
                 "SELECT 1 FROM conversations
                  WHERE id = ?1
                    AND catalog_listed = 1
+                   AND memory_mode = 'normal'
+                   AND (?2 IS NULL OR COALESCE(agent_id,'')=COALESCE((SELECT agent_id FROM conversations WHERE id=?2),''))
                    AND NOT (id GLOB 'group-*' AND agent_id IS NOT NULL)
                  LIMIT 1",
-                params![id],
+                params![id,reader],
                 |_| Ok(()),
             )
             .optional()?;
@@ -1886,6 +2062,7 @@ impl Store {
                 last_id = stored.id;
             }
         }
+        cli_memory::retire_rewritten_source(&tx, conversation_id, last_id, &messages[preserved..])?;
         tx.execute(
             "DELETE FROM messages WHERE conversation_id = ?1 AND id > ?2",
             params![conversation_id, last_id],
@@ -1907,6 +2084,9 @@ impl Store {
                     ts,
                 ])?;
             }
+        }
+        if cli_memory::original(conversation_id).is_some() {
+            cli_memory::carry_withdrawals(&tx, conversation_id)?;
         }
         tx.commit()?;
         Ok(())
@@ -2112,9 +2292,12 @@ impl Store {
         };
         Ok(WorkspaceMemoryEntry {
             lifecycle: worldbase_protocol::types::MemoryLifecycle {
+                restricted: row.get::<_, String>("sensitivity")? != "normal",
                 status: row.get("status")?,
                 origin: row.get("origin")?,
                 evidence_count: row.get("evidence_count")?,
+                revision: row.get("revision")?,
+                source_predicate: row.get("source_predicate")?,
                 last_confirmed_at: row.get("last_confirmed_at")?,
                 expires_at: row.get("expires_at")?,
             },
@@ -2165,9 +2348,11 @@ impl Store {
                 id, scope_type, scope_id, memory_type, title, summary, details,
                 tags_json, source_conversation_id, source_session_id,
                 source_message_ids_json, importance, confidence, pinned,
-                last_used_at, created_at, updated_at, source_text, origin, fact_key, evidence_count, last_confirmed_at
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)
+                last_used_at, created_at, updated_at, source_text, origin, fact_key, evidence_count, last_confirmed_at,
+                revision, expires_at, status, source_predicate
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)
             ON CONFLICT(id) DO UPDATE SET
+                revision=excluded.revision, expires_at=excluded.expires_at, status=excluded.status,
                 origin = excluded.origin, fact_key = excluded.fact_key,
                 evidence_count = excluded.evidence_count, last_confirmed_at = excluded.last_confirmed_at,
                 scope_type = excluded.scope_type,
@@ -2181,6 +2366,7 @@ impl Store {
                 source_session_id = excluded.source_session_id,
                 source_message_ids_json = excluded.source_message_ids_json,
                 source_text = excluded.source_text,
+                source_predicate = excluded.source_predicate,
                 importance = excluded.importance,
                 confidence = excluded.confidence,
                 pinned = excluded.pinned,
@@ -2209,6 +2395,10 @@ impl Store {
                 fact_key,
                 normalized.lifecycle.evidence_count,
                 normalized.lifecycle.last_confirmed_at,
+                normalized.lifecycle.revision,
+                normalized.lifecycle.expires_at,
+                normalized.lifecycle.status,
+                normalized.lifecycle.source_predicate,
             ],
         )?;
         // This FTS table is intentionally contentless/manual, matching the
@@ -2258,9 +2448,16 @@ impl Store {
         let conn = self.memory_conn.lock().unwrap();
         let changed = conn.execute(
             "UPDATE memory_entries SET pinned = ?1,
+                expires_at = CASE WHEN fact_key='project:checkpoint' AND origin='automatic' THEN
+                    CASE WHEN ?1=1 THEN NULL ELSE strftime('%Y-%m-%dT%H:%M:%fZ',?2,'+14 days') END
+                    WHEN memory_type='step' AND origin='automatic'
+                    AND instr(tags_json,'\"observed\"')>0 THEN
+                        CASE WHEN ?1=1 THEN NULL ELSE strftime('%Y-%m-%dT%H:%M:%fZ',?2,
+                            CASE WHEN evidence_count>=2 THEN '+45 days' ELSE '+14 days' END) END
+                    ELSE expires_at END,
                 updated_at = CASE WHEN julianday(updated_at) >= julianday(?2)
                     THEN strftime('%Y-%m-%dT%H:%M:%fZ',updated_at,'+0.001 seconds')
-                    ELSE ?2 END WHERE id = ?3",
+                    ELSE ?2 END WHERE id = ?3 AND status<>'pending_confirmation'",
             params![if pinned { 1i64 } else { 0i64 }, vector::now_iso(), id],
         )?;
         Ok(changed > 0)
@@ -2287,6 +2484,7 @@ impl Store {
     }
 
     fn remove_memory_in_tx(tx: &rusqlite::Transaction<'_>, id: &str) -> Result<bool> {
+        consolidation::retire(tx, id)?;
         tx.execute("DELETE FROM memory_entries_fts WHERE id = ?1", params![id])?;
         let changed = tx.execute("DELETE FROM memory_entries WHERE id = ?1", params![id])?;
         let doc = embedding_store::document_id_for(embedding_store::EMBEDDING_SOURCE_MEMORY, id);
@@ -2303,6 +2501,18 @@ impl Store {
         &self,
         input: &serde_json::Value,
     ) -> Result<Vec<WorkspaceMemoryEntry>> {
+        self.ingest_changes(input, None)
+    }
+
+    fn ingest_changes(
+        &self,
+        input: &serde_json::Value,
+        withdrawal: Option<(history_consent::Removal, &mut bool)>,
+    ) -> Result<Vec<WorkspaceMemoryEntry>> {
+        let settings = self.memory_preferences()?;
+        if !settings.update_memory {
+            return Ok(vec![]);
+        }
         let scopes = input
             .get("scopes")
             .and_then(serde_json::Value::as_array)
@@ -2325,7 +2535,12 @@ impl Store {
                 .cloned()
         };
         let user_scope = scope("user");
-        let agent_scope = scope("agent");
+        let agent_scope = scope("agent").filter(|(_, id)| {
+            scopes.iter().filter(|(kind, _)| kind == "agent").count() == 1
+                && input["agent"]["id"]
+                    .as_str()
+                    .is_none_or(|selected| selected.trim() == id)
+        });
         // Never pick an arbitrary project to receive a convention or a
         // sequence of tools when the host supplied more than one.
         let project_scope = scope("project").filter(|(_, id)| {
@@ -2333,12 +2548,17 @@ impl Store {
                 && input
                     .get("targetProjectId")
                     .and_then(serde_json::Value::as_str)
-                    .map_or(true, |target| target.trim() == id)
+                    .is_none_or(|target| target.trim() == id)
         });
         let source_conversation_id = input
             .get("sourceConversationId")
             .and_then(serde_json::Value::as_str)
             .map(str::to_string);
+        if let Some(id) = &source_conversation_id {
+            if !self.conversation_memory(id, None)?.can_update() {
+                return Ok(vec![]);
+            }
+        }
         let source_session_id = input
             .get("sourceSessionId")
             .and_then(serde_json::Value::as_str)
@@ -2354,7 +2574,7 @@ impl Store {
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
-        if user_messages.iter().any(|msg| ingest::storage_opt_out(msg)) {
+        if user_messages.iter().any(|msg| memory_write_opt_out(msg)) {
             return Ok(Vec::new());
         }
         let mut tool_names = input
@@ -2387,6 +2607,7 @@ impl Store {
                               title: String,
                               summary: String,
                               details: Option<String>,
+                              predicate: Option<&str>,
                               tags: Vec<String>,
                               importance: f64,
                               confidence: f64| {
@@ -2399,7 +2620,10 @@ impl Store {
                 return;
             }
             candidates.push(WorkspaceMemoryEntry {
-                lifecycle: Default::default(),
+                lifecycle: worldbase_protocol::types::MemoryLifecycle {
+                    source_predicate: predicate.map(str::to_owned),
+                    ..Default::default()
+                },
                 id: String::new(),
                 scope_type,
                 scope_id,
@@ -2411,7 +2635,9 @@ impl Store {
                 // knowledge, the old implementation stored the first 600
                 // characters of the entire assistant answer here; that made
                 // cards look like raw transcripts and polluted embeddings.
-                details: if memory_type == "user_trait" || memory_type == "knowledge" {
+                details: if matches!(memory_type, "user_trait" | "knowledge")
+                    || tags.iter().any(|tag| tag == "user-stated")
+                {
                     None
                 } else {
                     details
@@ -2425,6 +2651,7 @@ impl Store {
                 source_message_ids: Vec::new(),
                 source_text: match memory_type {
                     "user_trait" | "knowledge" => details.clone(),
+                    "step" if tags.iter().any(|tag| tag == "user-stated") => details.clone(),
                     // Skills and steps are inferred from configuration/tool
                     // execution, not quoted assertions made by the user.
                     _ => None,
@@ -2444,11 +2671,26 @@ impl Store {
             && !source_session_id
                 .as_deref()
                 .is_some_and(|id| id.starts_with("im_") || id.starts_with("handoff-"));
+        let private_source = local_source
+            && !scopes
+                .iter()
+                .any(|(k, id)| k == "user" && id.starts_with("im-"));
+        if withdrawal.is_some()
+            && (!private_source
+                || scopes
+                    .iter()
+                    .any(|(k, id)| k == "user" && id != "local-user"))
+        {
+            return Ok(Vec::new());
+        }
         // The model can select a verbatim statement, never a scope ID or an
         // arbitrary summary. The existing host ingest still handles canonical
         // preferences and tool sequences once per successful turn.
         if let Some(selected) = input.get("aiSelections") {
-            if !local_source
+            if user_messages
+                .iter()
+                .any(|t| history_consent::previous_only(t))
+                || !local_source
                 || scopes
                     .iter()
                     .any(|(kind, id)| kind == "user" && id != "local-user")
@@ -2467,6 +2709,15 @@ impl Store {
                 else {
                     continue;
                 };
+                // Process once in the host's ordered ingest. Selecting a
+                // procedure cannot circumvent a disabled steps policy.
+                if ingest::rules::rule(text).is_some()
+                    || workflow::disputed_slot(text).is_some()
+                    || ingest::rules::revocation(text).is_some()
+                    || ingest::rules::amend::parse(text).is_some()
+                {
+                    continue;
+                }
                 if scopes.iter().filter(|(k, _)| k == kind).count() != 1 {
                     continue;
                 }
@@ -2497,12 +2748,155 @@ impl Store {
                     text.chars().take(60).collect(),
                     text.into(),
                     Some(text.into()),
+                    None,
                     vec![tag.into(), "user-stated".into(), "ai-selected".into()],
                     0.8,
                     0.9,
                 );
             }
             return self.save_observations(candidates);
+        }
+        if private_source {
+            use ingest::rules::Change;
+            let target = |kind: &str, workflow: bool| {
+                if (workflow && !allow("allowSteps"))
+                    || scopes.iter().filter(|(k, _)| k == kind).count() != 1
+                {
+                    return None;
+                }
+                match kind {
+                    "project" if allow("allowKnowledge") => project_scope.clone(),
+                    "agent"
+                        if allow("allowKnowledge")
+                            && !scopes
+                                .iter()
+                                .any(|(k, id)| k == "user" && id != "local-user") =>
+                    {
+                        agent_scope.clone()
+                    }
+                    "user" if allow("allowUserTraits") => user_scope.clone(),
+                    _ => None,
+                }
+            };
+            // A standalone withdrawal is an explicit local action. Apply the
+            // exact same write gates as normal ingestion, without selecting,
+            // learning or recording a workflow from this command.
+            if let Some((removal, changed)) = withdrawal {
+                use history_consent::Removal;
+                let run = source_session_id.as_deref();
+                match removal {
+                    Removal::Previous => {
+                        if let (Some(chat), [text]) =
+                            (source_conversation_id.as_deref(), user_messages.as_slice())
+                        {
+                            *changed = self.revoke_previous_message(chat, text, |e| {
+                                target(&e.scope_type, e.memory_type == "step")
+                                    .is_some_and(|(_, id)| id == e.scope_id)
+                            })?;
+                        }
+                    }
+                    Removal::Rule(kind, key) => {
+                        if let Some((_, id)) = target(kind, key.starts_with("procedure:")) {
+                            *changed = self.revoke_rule(kind, &id, &key, run)?;
+                        }
+                    }
+                    Removal::Preference(fact) => {
+                        if let Some((_, id)) = target("user", false) {
+                            *changed = self.revoke_preference(&id, &fact, run)?;
+                        }
+                    }
+                }
+                return Ok(vec![]);
+            }
+            if let Some(command) = user_messages
+                .last()
+                .filter(|t| history_consent::previous_only(t))
+            {
+                if let Some(chat) = source_conversation_id.as_deref() {
+                    self.revoke_previous_message(chat, command, |e| {
+                        target(&e.scope_type, e.memory_type == "step")
+                            .is_some_and(|(_, id)| id == e.scope_id)
+                    })?;
+                }
+                return Ok(Vec::new());
+            }
+            if let [text] = user_messages.as_slice() {
+                if let Some(key) = workflow::disputed_slot(text) {
+                    if let Some((_, project)) = target("project", true) {
+                        if input["targetProjectId"].as_str() == Some(project.as_str())
+                            && !scopes
+                                .iter()
+                                .any(|(k, id)| k == "user" && id != "local-user")
+                        {
+                            self.dispute_project_routine(
+                                &project,
+                                &key,
+                                source_session_id.as_deref(),
+                            )?;
+                        }
+                    }
+                    return Ok(vec![]);
+                }
+            }
+            for action in ingest::rules::changes(&user_messages) {
+                match action {
+                    Change::Revoke(kind, key) => {
+                        if let Some((_, id)) = target(kind, key.starts_with("procedure:")) {
+                            self.revoke_rule(kind, &id, &key, source_session_id.as_deref())?;
+                        }
+                    }
+                    Change::Amend(edit) => {
+                        push_entry(
+                            target(edit.scope, true),
+                            "step",
+                            edit.title(),
+                            edit.quote.into(),
+                            Some(edit.quote.into()),
+                            None,
+                            vec![
+                                "standing-rule".into(),
+                                "user-stated".into(),
+                                "workflow".into(),
+                                ingest::rules::amend::TAG.into(),
+                            ],
+                            0.9,
+                            0.95,
+                        );
+                    }
+                    Change::Set(r) => {
+                        let workflow = r.kind == ingest::rules::Kind::Workflow;
+                        let kind = if workflow {
+                            "step"
+                        } else if r.scope == "user" {
+                            "user_trait"
+                        } else {
+                            "knowledge"
+                        };
+                        push_entry(
+                            target(r.scope, workflow),
+                            kind,
+                            r.title(),
+                            r.summary(),
+                            Some(r.quote.into()),
+                            None,
+                            vec!["standing-rule".into(), "user-stated".into(), r.tag().into()],
+                            0.9,
+                            0.95,
+                        );
+                    }
+                    Change::Project(evidence) => push_entry(
+                        target("project", false),
+                        "knowledge",
+                        "项目约定".into(),
+                        evidence.to_owned(),
+                        Some(evidence.to_owned()),
+                        None,
+                        vec!["project".into(), "user-stated".into()],
+                        0.85,
+                        0.95,
+                    ),
+                }
+            }
         }
         if let Some((_, user_id)) = user_scope.as_ref().filter(|_| allow("allowUserTraits")) {
             let can_revoke = local_source
@@ -2512,47 +2906,31 @@ impl Store {
             for message in &user_messages {
                 for change in ingest::preference_changes(message) {
                     match change {
-                        ingest::PreferenceChange::Record(fact, evidence) => {
-                            preferences.push((fact, evidence));
+                        ingest::PreferenceChange::Record(fact, evidence, predicate) => {
+                            preferences.push((fact, evidence, predicate));
                         }
                         ingest::PreferenceChange::Revoke(fact) if can_revoke => {
                             // A correction in the same turn also cancels its
                             // earlier draft before any evidence is persisted.
-                            preferences.retain(|(pending, _)| pending != &fact);
-                            self.revoke_communication_preference(user_id, &fact)?;
+                            preferences.retain(|(pending, _, _)| pending != &fact);
+                            self.revoke_preference(user_id, &fact, source_session_id.as_deref())?;
                         }
                         ingest::PreferenceChange::Revoke(_) => {}
                     }
                 }
             }
-            for (fact, evidence) in preferences {
+            for (fact, evidence, predicate) in preferences {
                 push_entry(
                     user_scope.clone(),
                     "user_trait",
                     fact.chars().take(60).collect(),
                     fact,
                     Some(evidence.to_owned()),
+                    predicate,
                     vec!["preference".into(), "user-stated".into()],
                     0.85,
                     0.95,
                 );
-            }
-        }
-        // A project convention cannot fall back to the shared user scope.
-        if allow("allowKnowledge") && project_scope.is_some() && local_source {
-            for message in &user_messages {
-                if let Some(evidence) = ingest::project_convention(message) {
-                    push_entry(
-                        project_scope.clone(),
-                        "knowledge",
-                        "项目约定".into(),
-                        evidence.to_owned(),
-                        Some(evidence.to_owned()),
-                        vec!["project".into(), "user-stated".into()],
-                        0.85,
-                        0.95,
-                    );
-                }
             }
         }
         if allow("allowAgentSkills") {
@@ -2579,6 +2957,7 @@ impl Store {
                     format!("{name} 默认技能组合"),
                     format!("默认激活技能: {}", skill_ids.join(", ")),
                     None,
+                    None,
                     vec!["skills".into(), "profile".into()],
                     0.8,
                     0.95,
@@ -2593,7 +2972,7 @@ impl Store {
                     .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | ':'))
         });
         tool_names.dedup();
-        if allow("allowSteps") && (2..=16).contains(&tool_names.len()) {
+        if settings.learn_workflows && allow("allowSteps") && (2..=16).contains(&tool_names.len()) {
             push_entry(
                 project_scope.clone().or(agent_scope.clone()),
                 "step",
@@ -2607,6 +2986,7 @@ impl Store {
                         .join(" -> ")
                 ),
                 Some("该步骤来自已完成会话的工具执行顺序，可在相似任务中优先复用。".into()),
+                None,
                 vec!["workflow".into(), "tools".into()],
                 0.72,
                 0.7,
@@ -2628,7 +3008,11 @@ impl Store {
     /// behind any input filtering. It must not intercept manual deletes or
     /// explicit forgetting, which go through `delete_workspace_memory`.
     pub fn protected_from_model_compaction(entry: &WorkspaceMemoryEntry) -> bool {
-        entry.scope_type == "user" || entry.pinned || compaction::sensitive_entry(entry)
+        entry.scope_type == "user"
+            || entry.pinned
+            || compaction::sensitive_entry(entry)
+            || (entry.lifecycle.origin == "automatic"
+                && (entry.source_text.is_some() || entry.memory_type == "step"))
     }
 
     fn remove_workspace_memory_for_compaction(

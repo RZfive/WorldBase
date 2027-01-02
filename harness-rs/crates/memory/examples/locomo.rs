@@ -29,9 +29,18 @@ fn main() -> Result<()> {
     let path = std::env::args_os()
         .nth(1)
         .context("expected locomo10.json path")?;
+    // For cross-system passage coverage return the actual matched summaries,
+    // not a successful ID lookup. The caller strips annotations from the input.
+    let passages = std::env::args_os()
+        .nth(2)
+        .is_some_and(|arg| arg == "--five-text");
     let samples: Vec<Sample> = serde_json::from_reader(std::io::BufReader::new(File::open(path)?))?;
+    let model = std::env::var_os("WORLDBASE_EVAL_MODEL_DIR")
+        .map(|p| worldbase_memory::LocalModel::load(Path::new(&p)))
+        .transpose()?;
     for sample in samples {
         let store = Store::open(Path::new(":memory:"))?;
+        store.attach_local_model(model.clone());
         let mut sessions = sample
             .conversation
             .iter()
@@ -67,8 +76,19 @@ fn main() -> Result<()> {
                     scope_id: "fixture".into(),
                 }],
                 memory_types: vec![],
-                limit: Some(10),
+                limit: Some(if passages { 5 } else { 10 }),
             })?;
+            if passages {
+                ensure!(q.evidence.is_empty() && q.category == 0);
+                println!(
+                    "{}",
+                    json!({
+                        "id":format!("{}:{i}",sample.sample_id),
+                        "texts":hits.iter().map(|hit| hit.summary.as_str()).collect::<Vec<_>>()
+                    })
+                );
+                continue;
+            }
             let gold = q
                 .evidence
                 .iter()

@@ -122,6 +122,10 @@ export interface AIRequestOptions {
   memoryScopes?: MemorySearchScope[]
   /** A supplied empty draft prevents searching by attachment or replay text. */
   memoryQuery?: string
+  /** Only a primary, user-authored chat may contribute verified outcomes. */
+  completeMemoryTurn?: boolean
+  /** Host allows the validated single folder to act as a project memory scope. */
+  folderMemory?: boolean
   /** Per-request embedding config for Rust-side semantic recall. */
   memoryEmbedding?: MemoryEmbeddingRuntimeConfig
   customTools?: CustomToolRegistration[]

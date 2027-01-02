@@ -7,7 +7,7 @@ import UiNativeSelect from '../ui/native-select/NativeSelect.vue'
 import UiSwitch from '../ui/switch/Switch.vue'
 import { semanticMemoryPhase } from '../../utils/memory-index-state.js'
 
-const props = defineProps<{ visible: boolean; eligible: boolean; busy: boolean }>()
+const props = defineProps<{ visible: boolean; eligible: boolean; busy: boolean; providerPaused?: boolean }>()
 const emit = defineEmits<{ refresh: []; busy: [running: boolean]; navigate: [id: 'agent-workspace' | 'providers'] }>()
 const { t } = useI18n()
 type Provider = Pick<AIProviderConfig, 'id' | 'name' | 'models' | 'activeModel'> & { embeddingModels?: ProviderEmbeddingModel[] }
@@ -31,6 +31,7 @@ const chatValid = computed(() => !compact.value.providerId ||
 const embeddingValid = computed(() => !embedding.value.enabled || !!model.value)
 const embeddingDirty = computed(() => !!savedEmbedding.value && (
   embedding.value.enabled !== savedEmbedding.value.enabled ||
+  !!embedding.value.cliQueries !== !!savedEmbedding.value.cliQueries ||
   embedding.value.providerId !== savedEmbedding.value.providerId || embedding.value.modelId !== savedEmbedding.value.modelId))
 const compactDirty = computed(() => !!savedCompact.value && (
   compact.value.providerId !== savedCompact.value.providerId || compact.value.modelId !== savedCompact.value.modelId))
@@ -119,6 +120,9 @@ async function load () {
 }
 watch([embedding, compact], () => { message.value = ''; failed.value = false }, { deep: true, flush: 'sync' })
 watch(embedding, () => { probe.value = undefined }, { deep: true })
+watch([() => embedding.value.enabled, () => embedding.value.providerId, () => embedding.value.modelId], () => {
+  if (!loading.value && !saving.value) delete embedding.value.cliQueries
+}, { flush: 'sync' })
 watch(() => props.visible, visible => {
   if (visible && savedEmbedding.value?.enabled) void loadIndex()
 })
@@ -142,6 +146,7 @@ async function save () {
     if (embeddingDirty.value) {
       const saved = await window.electronAPI.saveMemoryEmbeddingSettings({
         enabled: embedding.value.enabled,
+        ...(embedding.value.enabled && embedding.value.cliQueries ? { cliQueries: true } : {}),
         providerId: embedding.value.providerId || undefined,
         modelId: embedding.value.modelId || undefined
       })
@@ -188,7 +193,7 @@ onMounted(() => {
   void load()
   timer = setInterval(() => {
     const active = props.visible || phase.value === 'indexing' || phase.value === 'waiting'
-    if (active && savedEmbedding.value?.enabled && !document.hidden && !saving.value && !checkingIndex) void loadIndex()
+    if (active && !props.providerPaused && savedEmbedding.value?.enabled && !document.hidden && !saving.value && !checkingIndex) void loadIndex()
   }, 4000)
 })
 onUnmounted(() => {
@@ -214,7 +219,7 @@ onUnmounted(() => {
       <UiButton type="button" size="sm" variant="outline" @click="load">{{ t('common.retry') }}</UiButton>
     </div>
     <template v-else>
-      <section>
+      <section v-if="!providerPaused || embeddingDirty">
         <div class="row">
           <h3><UiIcon name="search" />{{ t('settings.memory.embeddingTitle') }}</h3>
           <UiSwitch v-model="embedding.enabled" :disabled="saving || testing || retrying" :aria-label="t('settings.memory.embeddingTitle')" />
@@ -245,6 +250,15 @@ onUnmounted(() => {
             <UiButton type="button" size="xs" variant="outline" :disabled="testing || saving" @click="testConnection">
               {{ t(testing ? 'settings.memory.embeddingTesting' : 'settings.memory.embeddingTestButton') }}
             </UiButton>
+          </div>
+          <div v-if="model || embedding.cliQueries" class="row terminal-queries">
+            <div>
+              <strong>{{ t('settings.memory.cliEmbedding') }}</strong>
+              <p id="terminal-index-hint">{{ t('settings.memory.cliEmbeddingHint') }}</p>
+            </div>
+            <UiSwitch :model-value="!!embedding.cliQueries" :disabled="saving || testing || retrying"
+              :aria-label="t('settings.memory.cliEmbedding')" aria-describedby="terminal-index-hint"
+              @update:model-value="embedding.cliQueries = $event" />
           </div>
           <p v-if="probe" role="status" :class="{ error: !probe.ok }">
             {{ probe.ok ? t('settings.memory.embeddingTestOk', { dimensions: probe.dimensions, latency: probe.latencyMs }) :
@@ -315,6 +329,10 @@ h3, .row, footer { display: flex; align-items: center; flex-wrap: wrap; gap: 8px
 .row, footer { justify-content: space-between; }
 h3 { @apply text-ui-section font-semibold; margin: 0; }
 h3 .ui-icon { color: var(--ui-accent-ink); font-size: 16px; }
+.terminal-queries { border-top: 1px solid var(--ui-stroke); padding-top: 12px; }
+.terminal-queries > div { flex: 1 1 195px; min-width: 0; }
+.terminal-queries strong { @apply text-ui-body font-medium; color: var(--ui-ink); }
+.terminal-queries p { margin-top: 2px; }
 .row p, footer p { flex: 1 1 180px; min-width: 0; }
 p, .index { @apply text-ui-caption text-ui-muted; margin: 0; }
 .error { color: var(--app-danger-strong); max-height: 108px; overflow: auto; }

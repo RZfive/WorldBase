@@ -145,6 +145,44 @@ fn literal_aliases_are_not_new_credentials_or_restore_permissions() {
 }
 
 #[test]
+fn issued_aliases_do_not_turn_into_nested_contacts_when_replayed() {
+    // A generated alias can contain a run of digits shaped like a phone
+    // or a bank card. A second masking pass must not split it or issue a
+    // restoration permission for that substring.
+    let key = uuid::Uuid::nil();
+    let mut issuer = Redactor::for_session(&key, "replay");
+    let mut replay = Redactor::for_chat();
+    let mut saved = String::new();
+    for n in 0..4096 {
+        let mut tag = format!("synthetic-{n}@example.org");
+        assert!(issuer.mask(&mut tag));
+        assert!(has_chat_alias(&tag));
+        if n == 205 {
+            saved = tag.clone();
+        }
+        let mut copied = format!("查一下 {tag} 的记录");
+        assert!(
+            !replay.mask(&mut copied),
+            "an issued tag became a new identifier on replay, case {n}"
+        );
+    }
+    assert!(replay.into_restorer().is_none());
+    let original = "synthetic-205@example.org";
+    let mut second = original.to_owned();
+    assert!(Redactor::for_session(&key, "replay").mask(&mut second));
+    assert_eq!(second, saved);
+    assert_eq!(
+        issuer.into_restorer().unwrap().restore_display(&saved),
+        original
+    );
+    // Keep detecting literal sensitive fields in arbitrary tag-shaped
+    // strings supplied by the user.
+    let mut untrusted = "[WB_email_a13800138000bcde_93]".to_owned();
+    assert!(Redactor::for_chat().mask(&mut untrusted));
+    assert!(!untrusted.contains("13800138000"));
+}
+
+#[test]
 fn numeric_cells_retain_precision_and_type_beside_sensitive_identifiers() {
     let mut row = json!({
         "rate": 0.15912458892, "total": 3.412345678901234,

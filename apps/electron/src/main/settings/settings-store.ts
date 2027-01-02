@@ -387,6 +387,7 @@ function normalizeMemoryEmbeddingSettings (value: unknown): MemoryEmbeddingSetti
   const enabled = input.enabled === true && Boolean(providerId) && Boolean(modelId)
   return {
     enabled,
+    ...(enabled && input.cliQueries === true ? { cliQueries: true } : {}),
     ...(providerId && modelId ? { providerId, modelId } : {})
   }
 }
@@ -1067,10 +1068,21 @@ export class SettingsStore {
       if (manualContexts.length) provider.modelCalibrations = Object.fromEntries(manualContexts)
       else delete provider.modelCalibrations
     }
+    // Turning off or replacing a route must clear the terminal grant even
+    // when the previous provider name is later recreated.
+    const selected = this.getMemoryEmbeddingSettings()
+    let revokeTerminal = false
+    if (selected.cliQueries) {
+      const old = previous.find(p => p.id === selected.providerId)
+      const next = normalized.providers.filter(p => p.id === selected.providerId)
+      revokeTerminal = !old || next.length !== 1 || next[0].apiKey !== old.apiKey ||
+        next[0].baseUrl !== old.baseUrl || !next[0].embeddingModels?.some(m => m.id === selected.modelId && m.enabled !== false)
+    }
     // Commit the catalog and the legacy view of its active provider together.
     const active = normalized.providers.find(p => p.id === normalized.activeProviderId)
     this.write({
       aiProviders: normalized,
+      ...(revokeTerminal ? { memoryEmbeddingSettings: { enabled: selected.enabled, providerId: selected.providerId, modelId: selected.modelId } } : {}),
       aiApiKey: active?.apiKey ?? '',
       aiBaseUrl: active?.baseUrl ?? '',
       aiModel: active?.activeModel ?? ''
@@ -1182,15 +1194,40 @@ export class SettingsStore {
     return Array.isArray(groups) ? groups.filter((id): id is string => typeof id === 'string') : []
   }
 
+  // A change of gateway must not redirect previously authorized terminal
+  // queries. Remember the selected endpoint only in the desktop settings.
+  private terminalIndexEndpoint (settings: MemoryEmbeddingSettings): string | undefined {
+    if (!settings.enabled || !settings.cliQueries) return
+    const providers = this.getProviders().providers.filter(p => p.id === settings.providerId)
+    if (providers.length !== 1) return
+    const provider = providers[0]
+    if (!provider.embeddingModels?.some(m => m.id === settings.modelId && m.enabled !== false)) return
+    const base = provider.baseUrl.trim()
+    try {
+      const url = new URL(base)
+      const secure = url.protocol === 'https:' ||
+        (url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname))
+      if (secure && !url.username && !url.password && !base.includes('?') && !base.includes('#')) return base
+    } catch { /* invalid providers cannot receive terminal queries */ }
+  }
+
   /** Global selection of the current memory embedding provider/model. */
   getMemoryEmbeddingSettings (): MemoryEmbeddingSettings {
     const settings = this.read()
-    return normalizeMemoryEmbeddingSettings(settings.memoryEmbeddingSettings)
+    const raw = settings.memoryEmbeddingSettings as Record<string, unknown> | undefined
+    const selection = normalizeMemoryEmbeddingSettings(raw)
+    if (selection.cliQueries && (!raw?.cliEndpoint || raw.cliEndpoint !== this.terminalIndexEndpoint(selection))) {
+      delete selection.cliQueries
+    }
+    return selection
   }
 
   /** Persist the memory embedding selection. */
   saveMemoryEmbeddingSettings (settings: MemoryEmbeddingSettings): void {
-    this.write({ memoryEmbeddingSettings: normalizeMemoryEmbeddingSettings(settings) })
+    const selection = normalizeMemoryEmbeddingSettings(settings)
+    const cliEndpoint = this.terminalIndexEndpoint(selection)
+    if (selection.cliQueries && !cliEndpoint) throw new Error(t('settings.memory.cliEmbeddingUnavailable'))
+    this.write({ memoryEmbeddingSettings: { ...selection, ...(cliEndpoint ? { cliEndpoint } : {}) } })
   }
 
   /** Chat model used by AI memory compaction; empty ids follow the active chat model. */

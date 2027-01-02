@@ -1,0 +1,89 @@
+{
+  "change": {
+    "all10": {
+      "delta_pp": 1.4,
+      "losses": 1,
+      "mcnemar_exact_two_sided_p": 0.125,
+      "paired_question_bootstrap_95_pp": [
+        0.0,
+        2.79
+      ],
+      "ties": 351,
+      "wins": 6
+    },
+    "all5": {
+      "delta_pp": 1.4,
+      "losses": 1,
+      "mcnemar_exact_two_sided_p": 0.125,
+      "paired_question_bootstrap_95_pp": [
+        0.0,
+        2.79
+      ],
+      "ties": 351,
+      "wins": 6
+    },
+    "hit1": {
+      "delta_pp": 0.0,
+      "losses": 0,
+      "mcnemar_exact_two_sided_p": 1.0,
+      "paired_question_bootstrap_95_pp": [
+        0.0,
+        0.0
+      ],
+      "ties": 358,
+      "wins": 0
+    },
+    "hit10": {
+      "delta_pp": 0.28,
+      "losses": 1,
+      "mcnemar_exact_two_sided_p": 1.0,
+      "paired_question_bootstrap_95_pp": [
+        -0.56,
+        1.12
+      ],
+      "ties": 355,
+      "wins": 2
+    },
+    "hit5": {
+      "delta_pp": 0.84,
+      "losses": 0,
+      "mcnemar_exact_two_sided_p": 0.25,
+      "paired_question_bootstrap_95_pp": [
+        0.0,
+        1.96
+      ],
+      "ties": 355,
+      "wins": 3
+    }
+  },
+  "counts": {
+    "anchor": {
+      "all10": 317,
+      "all5": 288,
+      "hit1": 271,
+      "hit10": 348,
+      "hit5": 338
+    },
+    "previous": {
+      "all10": 322,
+      "all5": 295,
+      "hit1": 271,
+      "hit10": 348,
+      "hit5": 338
+    },
+    "support": {
+      "all10": 327,
+      "all5": 300,
+      "hit1": 271,
+      "hit10": 349,
+      "hit5": 341
+    }
+  },
+  "development_only": true,
+  "executable": "e7b8efdbca704518c77f3b580526e3fda4ebaaa4beb363af1a2e22e022b39e43",
+  "generated_dates": true,
+  "inputs": "3ad71690562db1c6d5590dc2fae9e46c3e70ca0ef15c62db12efa7d19efcc956",
+  "n": 358,
+  "sample": "d42a283918667101c1b1728723c0f88d0f307fa7007d1fcb1c93e5dbaf48a8b7",
+  "sessions": 384
+}

@@ -1,0 +1,82 @@
+{
+  "education_learning_styles.json": [
+    26579,
+    "36c1f9d9121c88ae8d5534e13a7eca43b8659367f76816d34d6dc89b203b3ba0"
+  ],
+  "education_resources.json": [
+    48129,
+    "96d2c922f331a497290ac1fedee3dcb950fe1139f3009173969130fccc3cf4ba"
+  ],
+  "entertain_games.json": [
+    38770,
+    "d60a04b77ad82d338e3182d9717ef3ae36425b9c9f12a735e526548ca0bfbf1b"
+  ],
+  "entertain_music_book.json": [
+    50032,
+    "3aad8ca57fc3596bf4765bff4f31e53b90e83ab9df1b769777ad130077a6e0c4"
+  ],
+  "entertain_shows.json": [
+    51121,
+    "1d1365624dd4379a4c194bfd12bfd7329e6b26715c3eef89b41673e956b10287"
+  ],
+  "entertain_sports.json": [
+    46002,
+    "1357603248b8b60b2358f8ee3bbfeaab907ac2de7706739ccbe85a2957c9fbab"
+  ],
+  "lifestyle_beauty.json": [
+    45783,
+    "51f7ec952061df585f510c222e51c29ad80b96540404b984fb55085ec38a81d0"
+  ],
+  "lifestyle_dietary.json": [
+    49589,
+    "d3201163475aae5dd49021190838d81952913b86d1b7dd45a06a90ad7c49fb4c"
+  ],
+  "lifestyle_fit.json": [
+    46418,
+    "e1af67c5e6458d7bbaed6836ee0ce2c5c53bdba766e3aa117083573b59f22b02"
+  ],
+  "lifestyle_health.json": [
+    43489,
+    "8c4162e63abb8daaced2bdd3547797401189f45ad537b387f53f8b9d9ee28be6"
+  ],
+  "pet_ownership.json": [
+    32335,
+    "2beb37b0735284d5bdc75d47f8182e498b71dc034c2679a74083592adb90673a"
+  ],
+  "professional_work_location_style.json": [
+    29440,
+    "938a6c2c7a8a035e3ec4239a24e42d17a40d7b6bd5c221ae4f5fb050da52a197"
+  ],
+  "shop_fashion.json": [
+    47058,
+    "b3576f8387e85e7792007fa39152ea9dcb5bede2d370d9d92514a78b2b78d27b"
+  ],
+  "shop_home.json": [
+    47452,
+    "081cba1d648168f427d165e30d68e338aa026a0bf340aa1a65c3f21e36a36777"
+  ],
+  "shop_motors.json": [
+    40724,
+    "f061cb93ec682a8b40d0bac737cf8469b6d37da953a22640fb93c027a01b1318"
+  ],
+  "shop_technology.json": [
+    30636,
+    "473c8959ed218c3e1d40ed47b4e0b95f202e5302b7948772868b1aa10088d970"
+  ],
+  "travel_activities.json": [
+    50321,
+    "4403e3761eccee1a55135b4aad924b68557696c198dfcba18807ddda27d2da04"
+  ],
+  "travel_hotel.json": [
+    46320,
+    "ce5cb3bb4003dcb1f720c12a31a519ea070440cbea46e670dc44b22763d1b56b"
+  ],
+  "travel_restaurant.json": [
+    47947,
+    "06e9c60a783ebd9e0b4691504e14e2b94a5c9574b7f4ed567d1dc154cdc902d6"
+  ],
+  "travel_transportation.json": [
+    42099,
+    "d836ada6b28f42c3f1394a49308dedbeeb1f587cd1721c93998cd6a545d7772f"
+  ]
+}

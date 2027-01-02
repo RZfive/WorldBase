@@ -44,6 +44,8 @@ pub const MEMORY_DELETE: &str = "memory.delete";
 pub const MEMORY_INGEST: &str = "memory.ingest";
 /// Electron Agent Workspace memory catalog methods.
 pub const MEMORY_LIST: &str = "memory.list";
+pub const MEMORY_PREFERENCES: &str = "memory.preferences";
+pub const MEMORY_CONVERSATION: &str = "memory.conversation";
 pub const MEMORY_SAVE: &str = "memory.save";
 pub const MEMORY_PIN: &str = "memory.pin";
 pub const MEMORY_COMPACT: &str = "memory.compact";
@@ -399,6 +401,8 @@ pub const ALL_METHODS: &[&str] = &[
     MEMORY_DELETE,
     MEMORY_INGEST,
     MEMORY_LIST,
+    MEMORY_PREFERENCES,
+    MEMORY_CONVERSATION,
     MEMORY_PREPARE_EMBEDDING,
     MEMORY_CONFIGURE_EMBEDDING,
     MEMORY_INDEX_STATUS,

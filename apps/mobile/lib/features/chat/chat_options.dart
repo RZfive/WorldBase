@@ -7,6 +7,7 @@ import '../../core/glass.dart';
 import '../../core/ios_ui.dart';
 import '../../core/providers.dart';
 import '../settings/settings_tab.dart';
+import '../settings/memory_workspace.dart';
 
 /// Optional settings stay out of the create-conversation path.
 class ChatOptions extends ConsumerStatefulWidget {
@@ -68,7 +69,8 @@ class _ChatOptionsState extends ConsumerState<ChatOptions> {
 
     final selected = ref.watch(selectedAgentProvider);
     final agents = ref.watch(agentsProvider);
-    final existing = ref.watch(currentConversationProvider) != null;
+    final conversation = ref.watch(currentConversationProvider);
+    final existing = conversation != null;
     final controls = ref.read(chatSwitchesProvider.notifier);
     Widget toggle(
       String title,
@@ -130,6 +132,14 @@ class _ChatOptionsState extends ConsumerState<ChatOptions> {
                     onTap: agents.isLoading ? null : _pickAgent,
                   ),
                 ],
+              ),
+              const SizedBox(height: 14),
+            ],
+            if (conversation?.isGroup != true) ...[
+              ConversationMemorySetting(
+                key: ValueKey(conversation?.id),
+                id: conversation?.id,
+                client: HarnessClient.instance,
               ),
               const SizedBox(height: 14),
             ],
@@ -321,6 +331,195 @@ class _AgentPickerSheet extends StatelessWidget {
           );
         },
       ),
+    );
+  }
+}
+
+class ConversationMemorySetting extends ConsumerStatefulWidget {
+  const ConversationMemorySetting({super.key, required this.client, this.id});
+  final String? id;
+  final HarnessClient client;
+
+  @override
+  ConsumerState<ConversationMemorySetting> createState() =>
+      _ConversationMemorySettingState();
+}
+
+class _ConversationMemorySettingState
+    extends ConsumerState<ConversationMemorySetting> {
+  static const choices = {'normal': '跟随全局设置', 'readOnly': '只读', 'off': '不使用记忆'};
+  String? _saved;
+  Map<String, dynamic>? _review;
+  int _request = 0;
+  bool _saving = false;
+  bool _error = false;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.id != null) _sync();
+  }
+
+  @override
+  void didUpdateWidget(ConversationMemorySetting oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.id != oldWidget.id || widget.client != oldWidget.client) {
+      _request++;
+      _saved = null;
+      _review = null;
+      _saving = false;
+      _error = false;
+      if (widget.id != null) _sync();
+    }
+  }
+
+  Future<void> _sync([String? mode]) async {
+    final id = widget.id;
+    if (id == null) return;
+    final request = ++_request;
+    if (mode != null) {
+      setState(() {
+        _saving = true;
+        _review = null;
+      });
+    }
+    try {
+      final value = await widget.client.conversationMemory(id, mode: mode);
+      if (!mounted || request != _request) return;
+      setState(() {
+        _saved = value;
+        _error = false;
+        _review = null;
+        _saving = false;
+      });
+      if (value == 'normal') {
+        try {
+          final review = await widget.client.conversationMemoryReview(id);
+          if (mounted && request == _request) setState(() => _review = review);
+        } catch (_) {
+          // Older hosts can still read and change the privacy mode.
+        }
+      }
+    } catch (_) {
+      if (mounted && request == _request) {
+        setState(() {
+          _error = true;
+          _saving = false;
+          _review = null;
+        });
+      }
+    }
+  }
+
+  Future<void> _manage() async {
+    await Navigator.of(context).push(
+      cupertinoRoute(
+        SettingsSubPage(
+          title: '管理记忆',
+          child: MemoryWorkspace(client: widget.client),
+        ),
+      ),
+    );
+    if (mounted && widget.id != null) await _sync();
+  }
+
+  String? get _provided {
+    final data = _review;
+    if (data == null ||
+        data['useMemory'] != true ||
+        data['updateMemory'] != true) {
+      return null;
+    }
+    final counts = data['provided'];
+    if (counts is! Map) return null;
+    const labels = {
+      'user': '个人',
+      'agent': '助手',
+      'project': '项目',
+      'inferred': '经验推断',
+    };
+    final parts = <String>[];
+    for (final scope in labels.entries) {
+      final count = counts[scope.key];
+      if (count is int && count > 0) parts.add('${scope.value} $count 条');
+    }
+    return parts.isEmpty ? null : '上次回答前提供的记忆 · ${parts.join(' · ')}';
+  }
+
+  String? get _recent {
+    final data = _review;
+    if (data == null) return null;
+    if (data['useMemory'] == false) {
+      return data['updateMemory'] == true ? '已暂停读取，仍可更新记忆' : '已暂停读取和更新';
+    }
+    final rows = data['recent'];
+    if (rows is List && rows.isNotEmpty && rows.first is Map) {
+      final summary = rows.first['summary'];
+      if (summary is String && summary.isNotEmpty) {
+        final label = rows.first['scopeType'] == 'agent'
+            ? '此助手最近更新'
+            : '此对话最近更新';
+        return '$label · $summary';
+      }
+    }
+    return data['updateMemory'] == false ? '已暂停更新' : null;
+  }
+
+  Future<void> _choose() async {
+    if (_error) return _sync();
+    final value = await showCupertinoModalPopup<String>(
+      context: context,
+      builder: (ctx) => CupertinoActionSheet(
+        title: const Text('此对话的记忆'),
+        message: const Text(
+          '只读期间不更新记忆。关闭后也不再查找已有记忆。两种模式下，其他对话均无法搜索此对话，聊天记录仍保留。',
+        ),
+        actions: [
+          for (final entry in choices.entries)
+            CupertinoActionSheetAction(
+              onPressed: () => Navigator.pop(ctx, entry.key),
+              child: Text(entry.value),
+            ),
+        ],
+        cancelButton: CupertinoActionSheetAction(
+          onPressed: () => Navigator.pop(ctx),
+          child: const Text('取消'),
+        ),
+      ),
+    );
+    if (!mounted || value == null) return;
+    if (widget.id == null) {
+      ref.read(draftMemoryProvider.notifier).set(value);
+    } else {
+      await _sync(value);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final mode = widget.id == null ? ref.watch(draftMemoryProvider) : _saved;
+    return IosSection(
+      footer: mode == 'normal' ? _provided : null,
+      children: [
+        IosRow(
+          icon: CupertinoIcons.square_stack_3d_up,
+          iconColor: iosBlue,
+          title: '此对话的记忆',
+          subtitle: _error
+              ? '读取或保存失败，轻点重试'
+              : _saving
+              ? '正在保存'
+              : choices[mode] ?? '正在读取',
+          onTap: _saving || (mode == null && !_error) ? null : _choose,
+        ),
+        IosRow(
+          icon: CupertinoIcons.book,
+          iconColor: iosBlue,
+          title: '管理记忆',
+          subtitle: _recent,
+          onTap: _saving ? null : _manage,
+        ),
+      ],
     );
   }
 }

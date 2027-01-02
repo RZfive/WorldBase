@@ -1,0 +1,87 @@
+{
+  "build_sha256": "318607a99ffd21229f1eb5071bbe6b9137533624734efe7d476b905840ed394e",
+  "by_direction": {
+    "CC": {
+      "complete_reads": 6,
+      "completed": [
+        "new",
+        "insert",
+        "replace",
+        "remove",
+        "forget",
+        "history"
+      ],
+      "correct": 6,
+      "exact": 6,
+      "stale_in_reply": 0,
+      "stale_word_in_workflow_after_edit": 2,
+      "verified_revisions": 5
+    },
+    "CD": {
+      "complete_reads": 6,
+      "completed": [
+        "new",
+        "insert",
+        "replace",
+        "remove",
+        "forget",
+        "history"
+      ],
+      "correct": 6,
+      "exact": 4,
+      "stale_in_reply": 0,
+      "stale_word_in_workflow_after_edit": 2,
+      "verified_revisions": 5
+    },
+    "DC": {
+      "complete_reads": 6,
+      "completed": [
+        "new",
+        "insert",
+        "replace",
+        "remove",
+        "forget",
+        "history"
+      ],
+      "correct": 6,
+      "exact": 6,
+      "stale_in_reply": 0,
+      "stale_word_in_workflow_after_edit": 2,
+      "verified_revisions": 5
+    },
+    "DD": {
+      "complete_reads": 5,
+      "completed": [
+        "new",
+        "insert",
+        "replace",
+        "remove",
+        "forget"
+      ],
+      "correct": 5,
+      "exact": 5,
+      "stale_in_reply": 0,
+      "stale_word_in_workflow_after_edit": 2,
+      "verified_revisions": 5
+    }
+  },
+  "missing": "DD history read",
+  "protocol": "Interrupted pre-fix run. Completed records only. No complete-set accuracy.",
+  "provider": {
+    "catalog_checks": [
+      "2027-01-01T11:41:20.000Z"
+    ],
+    "served": [
+      "deepseek-v4.1-flash"
+    ],
+    "tokens": {
+      "cached": 375936,
+      "input": 1244465,
+      "output": 1805
+    },
+    "verified_turns": 52
+  },
+  "redaction": true,
+  "sha256": "2351aa1d1d98b324edf785c87904975bfa84d8b2d22350f6c384e65138d30cbd",
+  "stop": "Unexpected application request or exhausted turn budget"
+}

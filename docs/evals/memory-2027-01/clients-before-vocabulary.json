@@ -1,0 +1,446 @@
+{
+  "paired": {
+    "DD_vs_CC": {
+      "n": 16,
+      "both_correct": 16,
+      "only_DD": 0,
+      "only_CC": 0,
+      "identical_normalized": 15
+    },
+    "DC_vs_CD": {
+      "n": 16,
+      "both_correct": 16,
+      "only_DC": 0,
+      "only_CD": 0,
+      "identical_normalized": 15
+    },
+    "DD_vs_DC": {
+      "n": 16,
+      "both_correct": 16,
+      "only_DD": 0,
+      "only_DC": 0,
+      "identical_normalized": 15
+    },
+    "CD_vs_CC": {
+      "n": 16,
+      "both_correct": 16,
+      "only_CD": 0,
+      "only_CC": 0,
+      "identical_normalized": 15
+    }
+  },
+  "protocol": "Synthetic new chats, two isolated fixture variants per direction. D=Electron, C=worldbase exec --memory --memory-history. Writer first.",
+  "model": "deepseek-v4.1-flash",
+  "revision": "deepseek/deepseek-v4.1-flash-1214",
+  "temperature": 0,
+  "max_tokens": 384,
+  "search_mode": "lexical",
+  "redaction": false,
+  "build_sha256": "a8b2149aa162c7669b43c9efa192fd69a60133e693930b097be1149237e82df0",
+  "preferences": {
+    "useMemory": true,
+    "updateMemory": true
+  },
+  "provider": {
+    "verified_turns": 120,
+    "served": [
+      "deepseek-v4.1-flash"
+    ],
+    "catalog_checks": [
+      "2027-01-01T09:05:33.000Z"
+    ],
+    "tokens": {
+      "input": 3469071,
+      "output": 4124,
+      "cached": 1409280
+    }
+  },
+  "per_direction": {
+    "CC": {
+      "writes": 14,
+      "stored": 14,
+      "n": 16,
+      "write_calls": 16,
+      "write_task_summaries": 0,
+      "injected": 16,
+      "correct": 16,
+      "exact": 14,
+      "stale_in_request": 0
+    },
+    "CD": {
+      "writes": 14,
+      "stored": 14,
+      "n": 16,
+      "write_calls": 16,
+      "write_task_summaries": 0,
+      "injected": 16,
+      "correct": 16,
+      "exact": 14,
+      "stale_in_request": 0
+    },
+    "DC": {
+      "writes": 14,
+      "stored": 14,
+      "n": 16,
+      "write_calls": 17,
+      "write_task_summaries": 0,
+      "injected": 16,
+      "correct": 16,
+      "exact": 15,
+      "stale_in_request": 0
+    },
+    "DD": {
+      "writes": 14,
+      "stored": 14,
+      "n": 16,
+      "write_calls": 19,
+      "write_task_summaries": 0,
+      "injected": 16,
+      "correct": 16,
+      "exact": 14,
+      "stale_in_request": 0
+    }
+  },
+  "per_client": {
+    "desktop": {
+      "writes": 28,
+      "stored": 28,
+      "n": 32,
+      "write_calls": 36,
+      "write_task_summaries": 0,
+      "injected": 32,
+      "correct": 32,
+      "exact": 28,
+      "stale_in_request": 0
+    },
+    "cli": {
+      "writes": 28,
+      "stored": 28,
+      "n": 32,
+      "write_calls": 32,
+      "write_task_summaries": 0,
+      "injected": 32,
+      "correct": 32,
+      "exact": 29,
+      "stale_in_request": 0
+    }
+  },
+  "per_case": {
+    "before_edit": {
+      "writes": 0,
+      "stored": 0,
+      "n": 8,
+      "write_calls": 0,
+      "write_task_summaries": 0,
+      "injected": 8,
+      "correct": 8,
+      "exact": 8,
+      "stale_in_request": 0
+    },
+    "before_forget": {
+      "writes": 0,
+      "stored": 0,
+      "n": 8,
+      "write_calls": 0,
+      "write_task_summaries": 0,
+      "injected": 8,
+      "correct": 8,
+      "exact": 8,
+      "stale_in_request": 0
+    },
+    "checkpoint": {
+      "writes": 8,
+      "stored": 8,
+      "n": 8,
+      "write_calls": 8,
+      "write_task_summaries": 0,
+      "injected": 8,
+      "correct": 8,
+      "exact": 1,
+      "stale_in_request": 0
+    },
+    "correction": {
+      "writes": 8,
+      "stored": 8,
+      "n": 8,
+      "write_calls": 8,
+      "write_task_summaries": 0,
+      "injected": 8,
+      "correct": 8,
+      "exact": 8,
+      "stale_in_request": 0
+    },
+    "forget": {
+      "writes": 8,
+      "stored": 8,
+      "n": 8,
+      "write_calls": 8,
+      "write_task_summaries": 0,
+      "injected": 8,
+      "correct": 8,
+      "exact": 8,
+      "stale_in_request": 0
+    },
+    "preference": {
+      "writes": 8,
+      "stored": 8,
+      "n": 8,
+      "write_calls": 8,
+      "write_task_summaries": 0,
+      "injected": 8,
+      "correct": 8,
+      "exact": 8,
+      "stale_in_request": 0
+    },
+    "unrelated_retained": {
+      "writes": 0,
+      "stored": 0,
+      "n": 8,
+      "write_calls": 0,
+      "write_task_summaries": 0,
+      "injected": 8,
+      "correct": 8,
+      "exact": 8,
+      "stale_in_request": 0
+    },
+    "workflow": {
+      "writes": 8,
+      "stored": 8,
+      "n": 8,
+      "write_calls": 20,
+      "write_task_summaries": 0,
+      "injected": 8,
+      "correct": 8,
+      "exact": 8,
+      "stale_in_request": 0
+    }
+  },
+  "write_diagnostics": [
+    {
+      "arm": "DC",
+      "pack": "a",
+      "case": "checkpoint",
+      "stored": true,
+      "tool_calls": 0,
+      "local_notice": true,
+      "repeated_stale": false,
+      "status_in_order": true
+    },
+    {
+      "arm": "DC",
+      "pack": "a",
+      "case": "correction",
+      "stored": true,
+      "tool_calls": 0,
+      "local_notice": true,
+      "repeated_stale": false
+    },
+    {
+      "arm": "DC",
+      "pack": "a",
+      "case": "forget",
+      "stored": true,
+      "tool_calls": 0,
+      "local_notice": true,
+      "repeated_stale": false
+    },
+    {
+      "arm": "CD",
+      "pack": "a",
+      "case": "checkpoint",
+      "stored": true,
+      "tool_calls": 0,
+      "local_notice": true,
+      "repeated_stale": false,
+      "status_in_order": true
+    },
+    {
+      "arm": "CD",
+      "pack": "a",
+      "case": "correction",
+      "stored": true,
+      "tool_calls": 0,
+      "local_notice": true,
+      "repeated_stale": false
+    },
+    {
+      "arm": "CD",
+      "pack": "a",
+      "case": "forget",
+      "stored": true,
+      "tool_calls": 0,
+      "local_notice": true,
+      "repeated_stale": false
+    },
+    {
+      "arm": "DD",
+      "pack": "a",
+      "case": "checkpoint",
+      "stored": true,
+      "tool_calls": 0,
+      "local_notice": true,
+      "repeated_stale": false,
+      "status_in_order": true
+    },
+    {
+      "arm": "DD",
+      "pack": "a",
+      "case": "correction",
+      "stored": true,
+      "tool_calls": 0,
+      "local_notice": true,
+      "repeated_stale": false
+    },
+    {
+      "arm": "DD",
+      "pack": "a",
+      "case": "forget",
+      "stored": true,
+      "tool_calls": 0,
+      "local_notice": true,
+      "repeated_stale": false
+    },
+    {
+      "arm": "CC",
+      "pack": "a",
+      "case": "checkpoint",
+      "stored": true,
+      "tool_calls": 0,
+      "local_notice": true,
+      "repeated_stale": false,
+      "status_in_order": true
+    },
+    {
+      "arm": "CC",
+      "pack": "a",
+      "case": "correction",
+      "stored": true,
+      "tool_calls": 0,
+      "local_notice": true,
+      "repeated_stale": false
+    },
+    {
+      "arm": "CC",
+      "pack": "a",
+      "case": "forget",
+      "stored": true,
+      "tool_calls": 0,
+      "local_notice": true,
+      "repeated_stale": false
+    },
+    {
+      "arm": "DC",
+      "pack": "b",
+      "case": "checkpoint",
+      "stored": true,
+      "tool_calls": 0,
+      "local_notice": true,
+      "repeated_stale": false,
+      "status_in_order": true
+    },
+    {
+      "arm": "DC",
+      "pack": "b",
+      "case": "correction",
+      "stored": true,
+      "tool_calls": 0,
+      "local_notice": true,
+      "repeated_stale": false
+    },
+    {
+      "arm": "DC",
+      "pack": "b",
+      "case": "forget",
+      "stored": true,
+      "tool_calls": 0,
+      "local_notice": true,
+      "repeated_stale": false
+    },
+    {
+      "arm": "CD",
+      "pack": "b",
+      "case": "checkpoint",
+      "stored": true,
+      "tool_calls": 0,
+      "local_notice": true,
+      "repeated_stale": false,
+      "status_in_order": true
+    },
+    {
+      "arm": "CD",
+      "pack": "b",
+      "case": "correction",
+      "stored": true,
+      "tool_calls": 0,
+      "local_notice": true,
+      "repeated_stale": false
+    },
+    {
+      "arm": "CD",
+      "pack": "b",
+      "case": "forget",
+      "stored": true,
+      "tool_calls": 0,
+      "local_notice": true,
+      "repeated_stale": false
+    },
+    {
+      "arm": "DD",
+      "pack": "b",
+      "case": "checkpoint",
+      "stored": true,
+      "tool_calls": 0,
+      "local_notice": true,
+      "repeated_stale": false,
+      "status_in_order": true
+    },
+    {
+      "arm": "DD",
+      "pack": "b",
+      "case": "correction",
+      "stored": true,
+      "tool_calls": 0,
+      "local_notice": true,
+      "repeated_stale": false
+    },
+    {
+      "arm": "DD",
+      "pack": "b",
+      "case": "forget",
+      "stored": true,
+      "tool_calls": 0,
+      "local_notice": true,
+      "repeated_stale": false
+    },
+    {
+      "arm": "CC",
+      "pack": "b",
+      "case": "checkpoint",
+      "stored": true,
+      "tool_calls": 0,
+      "local_notice": true,
+      "repeated_stale": false,
+      "status_in_order": true
+    },
+    {
+      "arm": "CC",
+      "pack": "b",
+      "case": "correction",
+      "stored": true,
+      "tool_calls": 0,
+      "local_notice": true,
+      "repeated_stale": false
+    },
+    {
+      "arm": "CC",
+      "pack": "b",
+      "case": "forget",
+      "stored": true,
+      "tool_calls": 0,
+      "local_notice": true,
+      "repeated_stale": false
+    }
+  ],
+  "failures": [],
+  "run_sha256": "05ac5fa9d6364ea063b69914a659ca97b11fe2cbd6f6f3bce2f5bcab35012804"
+}

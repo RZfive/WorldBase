@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 anyhow = { workspace = true }
+chrono = { workspace = true }
 image = { workspace = true }
 rusqlite = { workspace = true }
 serde = { workspace = true }
@@ -23,6 +24,14 @@ async-trait = { workspace = true }
 reqwest = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
+unicode-normalization = { workspace = true }
+
+# Accelerate is bundled with Apple OSes. The portable fallback is pure Rust.
+[target.'cfg(not(target_vendor = "apple"))'.dependencies]
+matrixmultiply = "0.3.11"
+
+[target.'cfg(target_vendor = "apple")'.dev-dependencies]
+matrixmultiply = "0.3.11"
 
 [target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
 base64 = { workspace = true }
@@ -36,3 +45,6 @@ base64 = { workspace = true }
 libc = "0.2"
 ring = "0.17"
 zeroize = "1"
+
+[dev-dependencies]
+tempfile = { workspace = true }

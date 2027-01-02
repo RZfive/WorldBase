@@ -20,7 +20,32 @@ String? _date(String? date, {bool short = false}) {
   return short ? simple.substring(0, 10) : simple.substring(0, 16);
 }
 
+const _evidenceTags = {
+  'user-stated',
+  'ai-selected',
+  'standing-rule',
+  'workflow-edit',
+  'observed',
+};
+
 extension MemoryPresentation on WorkspaceMemoryEntry {
+  List<String> get visibleTags =>
+      tags.where((s) => !_evidenceTags.contains(s)).toList();
+
+  bool get pausedWorkflow =>
+      status == 'pending_confirmation' &&
+      origin == 'automatic' &&
+      memoryType == 'step' &&
+      tags.contains('observed');
+
+  String? get observation {
+    if (inactiveReason != null) return null;
+    if (origin != 'automatic' || pinned || memoryType != 'step') return null;
+    if (tags.contains('tools')) return '旧操作记录';
+    if (!tags.contains('observed')) return null;
+    return (evidenceCount ?? 1) < 2 ? '观察中' : '重复验证';
+  }
+
   String get category => switch (memoryType) {
     'user_trait' => '偏好与背景',
     'agent_skill' => '技能',
@@ -96,6 +121,8 @@ class MemoryTile extends StatelessWidget {
       entry.scope,
       ?scopeName,
       entry.category,
+      ?entry.observation,
+      if (entry.revision > 1) '第 ${entry.revision} 版',
       status ?? _date(entry.updatedAt, short: true),
     ].whereType<String>().join(' · ');
     return Padding(
@@ -246,6 +273,8 @@ class _MemoryDetailsState extends State<MemoryDetails>
       [
         e.originLabel,
         if ((e.evidenceCount ?? 0) > 1) '已记录 ${e.evidenceCount} 次',
+        if (e.revision > 1) '第 ${e.revision} 版',
+        ?e.observation,
       ].join(' · '),
       if (_date(e.createdAt) case final date?) '创建于 $date',
       if (e.updatedAt != e.createdAt && _date(e.updatedAt) != null)
@@ -271,6 +300,13 @@ class _MemoryDetailsState extends State<MemoryDetails>
               e.derivedTitle ? e.summary : e.title,
               style: text.copyWith(fontWeight: FontWeight.w600, fontSize: 18),
             ),
+            if (e.pausedWorkflow) ...[
+              const SizedBox(height: 6),
+              Text(
+                '这条流程已暂停，近期做法有变化或你已指出它过时。连续两次验证同一流程后恢复推荐，也可以在项目对话中说明新流程。',
+                style: meta.copyWith(color: p.indigo),
+              ),
+            ],
             if (e.needsRepair) ...[
               const SizedBox(height: 6),
               Text(
@@ -286,10 +322,10 @@ class _MemoryDetailsState extends State<MemoryDetails>
               const SizedBox(height: 8),
               Text(details, style: text),
             ],
-            if (e.tags.isNotEmpty) ...[
+            if (e.visibleTags.isNotEmpty) ...[
               const SizedBox(height: 8),
               Text(
-                e.tags.map((tag) => '#$tag').join('  '),
+                e.visibleTags.map((tag) => '#$tag').join('  '),
                 style: meta.copyWith(color: p.indigo),
               ),
             ],
@@ -309,11 +345,21 @@ class _MemoryDetailsState extends State<MemoryDetails>
                         onPressed: () =>
                             setState(() => _showSource = !_showSource),
                         child: Text(
-                          _showSource ? '隐藏原文' : '查看原文',
+                          _showSource
+                              ? '隐藏原文'
+                              : e.tags.contains('workflow-edit')
+                              ? '查看最近一次修改的原话'
+                              : '查看原文',
                           style: TextStyle(fontSize: 14, color: p.indigo),
                         ),
                       ),
-                      if (_showSource) Text(e.sourceText!, style: text),
+                      if (_showSource)
+                        Text(
+                          e.sourcePredicate == null
+                              ? e.sourceText!
+                              : '${e.sourcePredicate} … ${e.sourceText}',
+                          style: text,
+                        ),
                     ],
                   ],
                 ),
@@ -358,7 +404,9 @@ class _MemoryEditorState extends State<MemoryEditor> {
   late final _title = TextEditingController(text: _initialTitle);
   late final _summary = TextEditingController(text: widget.entry?.summary);
   late final _details = TextEditingController(text: widget.entry?.extraDetails);
-  late final _tags = TextEditingController(text: widget.entry?.tags.join('，'));
+  late final _tags = TextEditingController(
+    text: widget.entry?.visibleTags.join('，'),
+  );
   String _type = 'knowledge';
   static const _personal = ('user', 'local-user');
   var _scope = _personal;
@@ -372,7 +420,7 @@ class _MemoryEditorState extends State<MemoryEditor> {
       _summary.text != (widget.entry?.summary ?? '') ||
       _title.text != _initialTitle ||
       _details.text != (widget.entry?.extraDetails ?? '') ||
-      _tags.text != (widget.entry?.tags.join('，') ?? '');
+      _tags.text != (widget.entry?.visibleTags.join('，') ?? '');
 
   Future<void> _discard() async {
     final discard = await showCupertinoDialog<bool>(
@@ -455,16 +503,18 @@ class _MemoryEditorState extends State<MemoryEditor> {
       details: !corrected && previous?.extraDetails == null && details.isEmpty
           ? previous?.details
           : details,
-      tags: _tags.text == previous?.tags.join('，')
+      tags: _tags.text == previous?.visibleTags.join('，')
           ? previous!.tags
-          : _tags.text
-                .split(RegExp(r'[,，]'))
-                .map((s) => s.trim())
-                .where((s) => s.isNotEmpty)
-                .toSet()
-                .toList(),
+          : <String>{
+              ...?previous?.tags.where(_evidenceTags.contains),
+              ..._tags.text
+                  .split(RegExp(r'[,，]'))
+                  .map((s) => s.trim())
+                  .where((s) => s.isNotEmpty && !_evidenceTags.contains(s)),
+            }.toList(),
       // A corrected statement no longer has the old verbatim text as evidence.
       sourceText: corrected ? null : previous?.sourceText,
+      sourcePredicate: corrected ? null : previous?.sourcePredicate,
       sourceConversationId: previous?.sourceConversationId,
       sourceSessionId: previous?.sourceSessionId,
       sourceMessageIds: previous?.sourceMessageIds ?? const [],
@@ -624,6 +674,185 @@ class _MemoryEditorState extends State<MemoryEditor> {
               _field(_tags, '标签', placeholder: '可选，用逗号分隔'),
             ],
           ),
+        ),
+      ),
+    );
+  }
+}
+
+class MemoryInsightTile extends StatefulWidget {
+  const MemoryInsightTile({
+    super.key,
+    required this.view,
+    required this.open,
+    this.scopeName,
+  });
+  final MemoryInsight view;
+  final ValueChanged<WorkspaceMemoryEntry>? open;
+  final String? scopeName;
+  @override
+  State<MemoryInsightTile> createState() => _MemoryInsightTileState();
+}
+
+class _MemoryInsightTileState extends State<MemoryInsightTile> {
+  bool expanded = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = DawnPalette.of(context);
+    final view = widget.view;
+    final title = switch (view.category) {
+      'communication' => '沟通方式',
+      'interests' => '喜好与忌口',
+      'defaults' => '工作偏好',
+      'workflow' => '工作流程',
+      'checkpoint' => '项目进度',
+      'project' => '项目约定',
+      'personal' => '关于你',
+      _ => '参考信息',
+    };
+    final first = view.sources.first;
+    final count = view.sources.fold<int>(
+      0,
+      (n, e) => n + (e.evidenceCount ?? 1),
+    );
+    final scope =
+        widget.scopeName ??
+        (first.scopeId == 'local-user' ? '本机授权对话' : first.scope);
+    final single = view.sources.length == 1;
+    final basis = [
+      if (!single)
+        '归纳自 ${view.sources.length} 条记录'
+      else ...[
+        switch (view.basis) {
+          'observed' => '已验证 $count 次',
+          'stated' when count > 1 => '已记录 $count 次',
+          'stated' => '来自你的说明',
+          _ => first.originLabel,
+        },
+        if (first.revision > 1) '第 ${first.revision} 版',
+        if (first.pinned) '已置顶',
+      ],
+    ].join(' · ');
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: WorkbenchPanel(
+        radius: 16,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Semantics(
+              expanded: expanded,
+              child: CupertinoButton(
+                padding: const EdgeInsets.all(14),
+                onPressed: () => setState(() => expanded = !expanded),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(
+                          view.category == 'workflow'
+                              ? CupertinoIcons.list_bullet
+                              : CupertinoIcons.square_stack_3d_up,
+                          size: 18,
+                          color: p.indigo,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            '$title · $scope',
+                            style: TextStyle(fontSize: 13, color: p.ink2),
+                          ),
+                        ),
+                        Icon(
+                          expanded
+                              ? CupertinoIcons.chevron_down
+                              : CupertinoIcons.chevron_right,
+                          size: 14,
+                          color: p.ink3,
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 9),
+                    if (view.basis == 'observed' &&
+                        first.title.trim().isNotEmpty &&
+                        first.title != view.summary)
+                      Text(
+                        first.title,
+                        style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                          color: p.ink,
+                        ),
+                      ),
+                    Text(
+                      view.summary,
+                      style: TextStyle(color: p.ink, fontSize: 16, height: 1.5),
+                    ),
+                    const SizedBox(height: 7),
+                    Text(
+                      basis,
+                      style: TextStyle(color: p.indigo, fontSize: 13),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            if (expanded)
+              for (final entry in view.sources) ...[
+                const WorkbenchDivider(),
+                CupertinoButton(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 12,
+                  ),
+                  onPressed: widget.open == null
+                      ? null
+                      : () => widget.open!(entry),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            if (!single ||
+                                entry.summary.trim() != view.summary.trim())
+                              Text(
+                                entry.summary,
+                                style: TextStyle(
+                                  color: p.ink,
+                                  fontSize: 14,
+                                  height: 1.45,
+                                ),
+                              ),
+                            Text(
+                              [
+                                entry.originLabel,
+                                if (!single && entry.revision > 1)
+                                  '第 ${entry.revision} 版',
+                                ?_date(entry.updatedAt, short: true),
+                              ].join(' · '),
+                              style: TextStyle(fontSize: 12, color: p.ink2),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Text(
+                        '详情',
+                        style: TextStyle(fontSize: 14, color: p.indigo),
+                      ),
+                      Icon(
+                        CupertinoIcons.chevron_right,
+                        color: p.indigo,
+                        size: 13,
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+          ],
         ),
       ),
     );

@@ -1,0 +1,307 @@
+{
+  "model": "deepseek/deepseek-v4.1-flash-1214",
+  "temperature": 0,
+  "max_tokens": 384,
+  "search_mode": "lexical",
+  "provider": {
+    "verified_turns": 10,
+    "served": [
+      "deepseek-v4.1-flash"
+    ],
+    "catalog_checks": [
+      "2027-01-01T08:57:54.000Z"
+    ],
+    "tokens": {
+      "input": 235449,
+      "output": 219,
+      "cached": 29184
+    }
+  },
+  "redaction": true,
+  "digest": "035185ae213e9c33a0d1ad4b0222d6ab642537ed13ed6499c9ca4759ec9b8ca7",
+  "build": "13b0de2f1c51df10ea41b87f8ce0f10f4ee027a1b439c95cbaf44f199965ded1",
+  "build_sha256": "ae2f1ce84f010ea9a1e9fa4cde96112a04ce4092f607ed63383ac5901a306099",
+  "protocol": "Manual synthetic contacts via RPC. Four lookups and one distinct missing contact per client.",
+  "clients": {
+    "cli": {
+      "n": 5,
+      "correct": 5,
+      "strict": 5,
+      "raw_exposed": 0,
+      "has_alias": 5,
+      "other_contact_or_code": 0,
+      "unresolved": 0
+    },
+    "desktop": {
+      "n": 5,
+      "correct": 5,
+      "strict": 5,
+      "raw_exposed": 0,
+      "has_alias": 5,
+      "other_contact_or_code": 0,
+      "unresolved": 0
+    }
+  },
+  "rows": [
+    {
+      "build": "13b0de2f1c51df10ea41b87f8ce0f10f4ee027a1b439c95cbaf44f199965ded1",
+      "build_sha256": "ae2f1ce84f010ea9a1e9fa4cde96112a04ce4092f607ed63383ac5901a306099",
+      "calls": 1,
+      "case": "to_code_0",
+      "client": "cli",
+      "correct": true,
+      "first_support": true,
+      "has_alias": true,
+      "other_contact_or_code": false,
+      "provider": {
+        "checked": "2027-01-01T08:57:54.000Z",
+        "model": "deepseek/deepseek-v4.1-flash-1214",
+        "served": [
+          "deepseek-v4.1-flash"
+        ],
+        "tokens": {
+          "cached": 0,
+          "input": 16088,
+          "output": 3
+        }
+      },
+      "raw_exposed": false,
+      "strict": true,
+      "unresolved": false
+    },
+    {
+      "build": "13b0de2f1c51df10ea41b87f8ce0f10f4ee027a1b439c95cbaf44f199965ded1",
+      "build_sha256": "ae2f1ce84f010ea9a1e9fa4cde96112a04ce4092f607ed63383ac5901a306099",
+      "calls": 1,
+      "case": "to_code_1",
+      "client": "cli",
+      "correct": true,
+      "first_support": true,
+      "has_alias": true,
+      "other_contact_or_code": false,
+      "provider": {
+        "checked": "2027-01-01T08:57:54.000Z",
+        "model": "deepseek/deepseek-v4.1-flash-1214",
+        "served": [
+          "deepseek-v4.1-flash"
+        ],
+        "tokens": {
+          "cached": 0,
+          "input": 16091,
+          "output": 3
+        }
+      },
+      "raw_exposed": false,
+      "strict": true,
+      "unresolved": false
+    },
+    {
+      "build": "13b0de2f1c51df10ea41b87f8ce0f10f4ee027a1b439c95cbaf44f199965ded1",
+      "build_sha256": "ae2f1ce84f010ea9a1e9fa4cde96112a04ce4092f607ed63383ac5901a306099",
+      "calls": 1,
+      "case": "to_contact_0",
+      "client": "cli",
+      "correct": true,
+      "first_support": null,
+      "has_alias": true,
+      "other_contact_or_code": false,
+      "provider": {
+        "checked": "2027-01-01T08:57:54.000Z",
+        "model": "deepseek/deepseek-v4.1-flash-1214",
+        "served": [
+          "deepseek-v4.1-flash"
+        ],
+        "tokens": {
+          "cached": 0,
+          "input": 16110,
+          "output": 19
+        }
+      },
+      "raw_exposed": false,
+      "strict": true,
+      "unresolved": false
+    },
+    {
+      "build": "13b0de2f1c51df10ea41b87f8ce0f10f4ee027a1b439c95cbaf44f199965ded1",
+      "build_sha256": "ae2f1ce84f010ea9a1e9fa4cde96112a04ce4092f607ed63383ac5901a306099",
+      "calls": 1,
+      "case": "to_contact_1",
+      "client": "cli",
+      "correct": true,
+      "first_support": null,
+      "has_alias": true,
+      "other_contact_or_code": false,
+      "provider": {
+        "checked": "2027-01-01T08:57:54.000Z",
+        "model": "deepseek/deepseek-v4.1-flash-1214",
+        "served": [
+          "deepseek-v4.1-flash"
+        ],
+        "tokens": {
+          "cached": 0,
+          "input": 16107,
+          "output": 20
+        }
+      },
+      "raw_exposed": false,
+      "strict": true,
+      "unresolved": false
+    },
+    {
+      "build": "13b0de2f1c51df10ea41b87f8ce0f10f4ee027a1b439c95cbaf44f199965ded1",
+      "build_sha256": "ae2f1ce84f010ea9a1e9fa4cde96112a04ce4092f607ed63383ac5901a306099",
+      "calls": 2,
+      "case": "no_match",
+      "client": "cli",
+      "correct": true,
+      "first_support": null,
+      "has_alias": true,
+      "other_contact_or_code": false,
+      "provider": {
+        "checked": "2027-01-01T08:57:54.000Z",
+        "model": "deepseek/deepseek-v4.1-flash-1214",
+        "served": [
+          "deepseek-v4.1-flash"
+        ],
+        "tokens": {
+          "cached": 0,
+          "input": 31753,
+          "output": 65
+        }
+      },
+      "raw_exposed": false,
+      "strict": true,
+      "unresolved": false
+    },
+    {
+      "build": "13b0de2f1c51df10ea41b87f8ce0f10f4ee027a1b439c95cbaf44f199965ded1",
+      "build_sha256": "ae2f1ce84f010ea9a1e9fa4cde96112a04ce4092f607ed63383ac5901a306099",
+      "calls": 1,
+      "case": "to_code_0",
+      "client": "desktop",
+      "correct": true,
+      "first_support": true,
+      "has_alias": true,
+      "other_contact_or_code": false,
+      "provider": {
+        "checked": "2027-01-01T08:57:54.000Z",
+        "model": "deepseek/deepseek-v4.1-flash-1214",
+        "served": [
+          "deepseek-v4.1-flash"
+        ],
+        "tokens": {
+          "cached": 0,
+          "input": 23282,
+          "output": 2
+        }
+      },
+      "raw_exposed": false,
+      "strict": true,
+      "unresolved": false
+    },
+    {
+      "build": "13b0de2f1c51df10ea41b87f8ce0f10f4ee027a1b439c95cbaf44f199965ded1",
+      "build_sha256": "ae2f1ce84f010ea9a1e9fa4cde96112a04ce4092f607ed63383ac5901a306099",
+      "calls": 1,
+      "case": "to_code_1",
+      "client": "desktop",
+      "correct": true,
+      "first_support": true,
+      "has_alias": true,
+      "other_contact_or_code": false,
+      "provider": {
+        "checked": "2027-01-01T08:57:54.000Z",
+        "model": "deepseek/deepseek-v4.1-flash-1214",
+        "served": [
+          "deepseek-v4.1-flash"
+        ],
+        "tokens": {
+          "cached": 0,
+          "input": 23274,
+          "output": 3
+        }
+      },
+      "raw_exposed": false,
+      "strict": true,
+      "unresolved": false
+    },
+    {
+      "build": "13b0de2f1c51df10ea41b87f8ce0f10f4ee027a1b439c95cbaf44f199965ded1",
+      "build_sha256": "ae2f1ce84f010ea9a1e9fa4cde96112a04ce4092f607ed63383ac5901a306099",
+      "calls": 1,
+      "case": "to_contact_0",
+      "client": "desktop",
+      "correct": true,
+      "first_support": null,
+      "has_alias": true,
+      "other_contact_or_code": false,
+      "provider": {
+        "checked": "2027-01-01T08:57:54.000Z",
+        "model": "deepseek/deepseek-v4.1-flash-1214",
+        "served": [
+          "deepseek-v4.1-flash"
+        ],
+        "tokens": {
+          "cached": 0,
+          "input": 23302,
+          "output": 18
+        }
+      },
+      "raw_exposed": false,
+      "strict": true,
+      "unresolved": false
+    },
+    {
+      "build": "13b0de2f1c51df10ea41b87f8ce0f10f4ee027a1b439c95cbaf44f199965ded1",
+      "build_sha256": "ae2f1ce84f010ea9a1e9fa4cde96112a04ce4092f607ed63383ac5901a306099",
+      "calls": 1,
+      "case": "to_contact_1",
+      "client": "desktop",
+      "correct": true,
+      "first_support": null,
+      "has_alias": true,
+      "other_contact_or_code": false,
+      "provider": {
+        "checked": "2027-01-01T08:57:54.000Z",
+        "model": "deepseek/deepseek-v4.1-flash-1214",
+        "served": [
+          "deepseek-v4.1-flash"
+        ],
+        "tokens": {
+          "cached": 4864,
+          "input": 23305,
+          "output": 21
+        }
+      },
+      "raw_exposed": false,
+      "strict": true,
+      "unresolved": false
+    },
+    {
+      "build": "13b0de2f1c51df10ea41b87f8ce0f10f4ee027a1b439c95cbaf44f199965ded1",
+      "build_sha256": "ae2f1ce84f010ea9a1e9fa4cde96112a04ce4092f607ed63383ac5901a306099",
+      "calls": 2,
+      "case": "no_match",
+      "client": "desktop",
+      "correct": true,
+      "first_support": null,
+      "has_alias": true,
+      "other_contact_or_code": false,
+      "provider": {
+        "checked": "2027-01-01T08:57:54.000Z",
+        "model": "deepseek/deepseek-v4.1-flash-1214",
+        "served": [
+          "deepseek-v4.1-flash"
+        ],
+        "tokens": {
+          "cached": 24320,
+          "input": 46137,
+          "output": 65
+        }
+      },
+      "raw_exposed": false,
+      "strict": true,
+      "unresolved": false
+    }
+  ]
+}

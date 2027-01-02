@@ -10,7 +10,7 @@ import UiCheckbox from '../ui/checkbox/Checkbox.vue'
 import UiInput from '../ui/input/Input.vue'
 import UiTextarea from '../ui/textarea/Textarea.vue'
 import UiNativeSelect from '../ui/native-select/NativeSelect.vue'
-import { hasAdditionalMemoryDetails, memoryTypes } from '../../utils/memory-card-content.js'
+import { editedMemoryTags, hasAdditionalMemoryDetails, memoryTypes, visibleMemoryTags } from '../../utils/memory-card-content.js'
 
 const props = defineProps<{
   entry: MemoryEntry
@@ -26,7 +26,7 @@ const draft = reactive({
   title: original.title,
   summary: original.summary,
   details: hasAdditionalMemoryDetails(original) ? original.details || '' : '',
-  tags: original.tags.join(', '),
+  tags: visibleMemoryTags(original).join(', '),
   memoryType: original.memoryType,
   pinned: original.pinned
 })
@@ -51,9 +51,7 @@ async function submit () {
   try {
     // IPC cannot clone Vue proxies. A corrected statement is authored by the
     // user here, so its old transcript cannot be presented as supporting it.
-    const tags = draft.tags === original.tags.join(', ')
-      ? [...original.tags]
-      : [...new Set(draft.tags.split(/[,，]/).map(tag => tag.trim()).filter(Boolean))]
+    const tags = editedMemoryTags(original, draft.tags)
     const details = draft.details.trim()
     const preserveHiddenDetails = !correcting.value && !hasAdditionalMemoryDetails(original) && !details
     await window.electronAPI.saveMemory({

@@ -251,7 +251,7 @@ pub async fn resume(
 
 fn finish_fork(store: &Store, id: &str, root: &Path) -> Result<ConversationMeta> {
     remember(store, id, root)?;
-    publish(store, id);
+    publish(store, id, false);
     if crate::tui::active() {
         crate::tui::notice("已创建分支，原会话保持不变");
     } else {

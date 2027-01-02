@@ -116,6 +116,17 @@ final currentConversationProvider =
       CurrentConversationNotifier.new,
     );
 
+/// Applies once to the conversation created from the current draft.
+class DraftMemory extends Notifier<String> {
+  @override
+  String build() => 'normal';
+  void set(String value) => state = value;
+}
+
+final draftMemoryProvider = NotifierProvider<DraftMemory, String>(
+  DraftMemory.new,
+);
+
 /// 会话列表。
 class ConversationsNotifier extends AsyncNotifier<List<ConversationMeta>> {
   final Map<String, ConversationMeta> _optimistic = {};
@@ -672,6 +683,7 @@ class ChatController extends Notifier<List<UiMessage>> {
   }
 
   void startNewConversation() {
+    ref.read(draftMemoryProvider.notifier).set('normal');
     ref.read(currentConversationProvider.notifier).set(null);
     _conversationMessages[_draftConversationId] = <UiMessage>[];
     state = [];
@@ -957,6 +969,7 @@ class ChatController extends Notifier<List<UiMessage>> {
     final target = ref.read(chatTargetProvider);
     final switches = ref.read(chatSwitchesProvider);
     final agent = ref.read(selectedAgentProvider);
+    final memoryMode = ref.read(draftMemoryProvider);
     var conversationId = initialConversationId;
     try {
       final filesPrompt = buildChatUploadedFilesPrompt(attachments);
@@ -980,7 +993,11 @@ class ChatController extends Notifier<List<UiMessage>> {
         conversation = await client.createConversation(
           titleSeed.length > 16 ? '${titleSeed.substring(0, 16)}…' : titleSeed,
           agentId: agent?.id,
+          memoryMode: memoryMode,
         );
+        if (ref.read(draftMemoryProvider) == memoryMode) {
+          ref.read(draftMemoryProvider.notifier).set('normal');
+        }
         conversationId = conversation.id;
         _startingConversationIds.remove(_draftConversationId);
         _startingConversationIds.add(conversationId);

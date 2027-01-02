@@ -463,11 +463,25 @@ pub struct ChatRunContext {
     /// TypeScript memory store.
     #[serde(default)]
     pub memory_scopes: Vec<MemoryScopeRef>,
+    /// A host can narrow the shared policy for a particular private chat.
+    #[serde(default)]
+    pub memory_mode: MemoryMode,
     /// Opt in to Harness-managed recall and completion for a local chat.
     /// Supply only the human-entered text, before adding document excerpts.
     /// Omit this for hosts managing ingestion themselves and for one-shot calls.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local_memory_text: Option<String>,
+    /// A private desktop chat asks the harness to commit its original
+    /// approved draft at successful completion using the host's scopes.
+    #[serde(default)]
+    pub complete_memory_turn: bool,
+    /// The host enabled project memory for a single selected local folder.
+    #[serde(default)]
+    pub folder_memory: bool,
+    /// Derived by the root after workspace normalization. A memory namespace
+    /// is never a target or permission for managed-project tools.
+    #[serde(skip)]
+    pub folder_memory_id: Option<String>,
     /// The current user message used for scoped memory retrieval.
     #[serde(default)]
     pub memory_query: Option<String>,
@@ -495,6 +509,9 @@ pub struct ChatRunContext {
     /// Host grant for this run to read other chats listed in the local catalog.
     #[serde(default)]
     pub cross_conversation_recall: bool,
+    /// Terminal relies on a revocable persistent grant. Can only restrict a run.
+    #[serde(default)]
+    pub require_cli_history: bool,
     /// Only an explicitly delegated run (e.g. a Bot) may pass an existing
     /// recall grant to children. This flag cannot grant access on its own.
     #[serde(default)]
@@ -504,6 +521,35 @@ pub struct ChatRunContext {
     /// projects.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allowed_project_ids: Option<Vec<String>>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum MemoryMode {
+    #[default]
+    Normal,
+    ReadOnly,
+    Off,
+    /// Internal result of switching off recall but keeping learning enabled.
+    #[serde(skip_deserializing)]
+    WriteOnly,
+}
+
+impl MemoryMode {
+    pub fn can_read(self) -> bool {
+        matches!(self, Self::Normal | Self::ReadOnly)
+    }
+    pub fn can_update(self) -> bool {
+        matches!(self, Self::Normal | Self::WriteOnly)
+    }
+    pub fn narrow(self, read: bool, write: bool) -> Self {
+        match (self.can_read() && read, self.can_update() && write) {
+            (true, true) => Self::Normal,
+            (true, false) => Self::ReadOnly,
+            (false, true) => Self::WriteOnly,
+            (false, false) => Self::Off,
+        }
+    }
 }
 
 /// A concrete memory scope selected for one agent run.
@@ -536,6 +582,14 @@ pub struct MemoryEmbeddingRuntimeConfig {
     pub query_prefix: Option<String>,
     #[serde(default)]
     pub document_prefix: Option<String>,
+}
+
+impl ChatRunContext {
+    pub fn memory_project(&self) -> Option<&str> {
+        self.target_project_id
+            .as_deref()
+            .or(self.folder_memory_id.as_deref())
+    }
 }
 
 /// chat.send 返回：流 id，事件经通知下发。
@@ -1301,9 +1355,18 @@ pub struct WorkspaceMemoryEntry {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 #[serde(default, rename_all = "camelCase")]
 pub struct MemoryLifecycle {
+    /// Only read from the catalog. A host cannot mark restricted records safe.
+    #[serde(skip)]
+    pub restricted: bool,
     pub origin: String,
     pub status: String,
     pub evidence_count: u32,
+    /// Two literal spans support an enumerated preference. The item is in
+    /// sourceText. The intervening list and other objects are not copied.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_predicate: Option<String>,
+    /// Current meaning, independent of sightings, reads and pins.
+    pub revision: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_confirmed_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1335,7 +1398,7 @@ pub struct WorkspaceMemorySearchOptions {
     pub limit: Option<u32>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct MemorySearchScopeEntry {
     pub scope_type: String,

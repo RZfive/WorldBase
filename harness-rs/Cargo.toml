@@ -126,3 +126,8 @@ lto = true
 codegen-units = 1
 strip = true
 opt-level = "z"
+
+# History recall scans visible text on demand. Keep the size-optimized
+# default elsewhere, but compile this hot path for throughput.
+[profile.release.package.worldbase-memory]
+opt-level = 2

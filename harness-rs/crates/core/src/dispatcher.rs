@@ -122,7 +122,7 @@ pub async fn dispatch(
         | CONVERSATION_MESSAGES
         | CONVERSATION_DELETE
         | CONVERSATION_RENAME => params.get("id"),
-        CHAT_SEND | CONVERSATION_FORK => params.get("conversationId"),
+        CHAT_SEND | CONVERSATION_FORK | MEMORY_CONVERSATION => params.get("conversationId"),
         _ => None,
     };
     if target
@@ -200,6 +200,32 @@ pub async fn dispatch(
         MEMORY_DELETE => memory_delete(hub, params),
         MEMORY_INGEST => memory_ingest(hub, params),
         MEMORY_LIST => memory_list(hub, params),
+        MEMORY_PREFERENCES => {
+            let update = serde_json::from_value(params).map_err(|e| params_err(e.to_string()))?;
+            let settings = hub.store.memory_settings(update).map_err(internal)?;
+            serde_json::to_value(settings).map_err(internal)
+        }
+        MEMORY_CONVERSATION => {
+            let id = required_string_param(&params, &["conversationId"], "conversationId")?;
+            let mode = params
+                .get("mode")
+                .map(|m| serde_json::from_value(m.clone()))
+                .transpose()
+                .map_err(|e| params_err(e.to_string()))?;
+            let review = params
+                .get("withReview")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            if review && mode.is_some() {
+                return Err(params_err("review must be read-only"));
+            }
+            let current = hub.store.conversation_memory(id, mode).map_err(internal)?;
+            if review {
+                let summary = hub.store.conversation_memory_review(id).map_err(internal)?;
+                return Ok(json!({"mode":current,"review":summary}));
+            }
+            Ok(json!({"mode":current}))
+        }
         MEMORY_SAVE => memory_save(hub, params),
         MEMORY_PIN => memory_pin(hub, params),
         MEMORY_COMPACT => memory_compact(hub, params),
@@ -724,9 +750,15 @@ fn initialize(
 fn conv_create(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject> {
     let title = optional_string_value(&params, &["title"])?.unwrap_or("新对话");
     let agent_id = optional_string_value(&params, &["agentId", "agent_id"])?;
+    let mode = params
+        .get("memoryMode")
+        .map(|m| serde_json::from_value(m.clone()))
+        .transpose()
+        .map_err(|e| params_err(e.to_string()))?
+        .unwrap_or_default();
     let meta = hub
         .store
-        .create_conversation(title, agent_id)
+        .create_conversation_with_memory(title, agent_id, mode)
         .map_err(internal)?;
     Ok(serde_json::to_value(meta).unwrap())
 }
@@ -1094,7 +1126,14 @@ async fn chat_send(
     {
         return Err(params_err("conversation not found"));
     }
-    if let Some(embedding) = p.context.memory_embedding.clone() {
+    if let Some(embedding) = p.context.memory_embedding.clone().filter(|_| {
+        p.context.memory_mode.can_read()
+            && hub
+                .store
+                .live_memory_mode(Some(&p.conversation_id))
+                .can_read()
+            && hub.store.configured_embeddings_allowed()
+    }) {
         validate_embedding_config(&embedding)?;
         hub.memory_queue.set_config(Some(embedding)).await;
         hub.memory_queue.start().await;
@@ -1331,19 +1370,14 @@ fn run_call_state_for_token(
         context.target_project_id.clone(),
         context.allowed_mcp_server_ids.clone(),
     );
-    services.memory_scopes = context
-        .memory_scopes
-        .iter()
-        .map(|scope| MemorySearchScopeEntry {
-            scope_type: scope.scope_type.clone(),
-            scope_id: scope.scope_id.clone(),
-        })
-        .collect();
+    services.bind_run_memory(&context);
     services.abort = Some(abort.clone());
     services.set_current_stream(&stream_id);
     services.catalog_runtime = Some(catalog);
     services.conversation_id = Some(conversation_id.clone());
-    services.cross_conversation_recall = context.cross_conversation_recall;
+    services.cross_conversation_recall = context.cross_conversation_recall
+        && context.memory_mode.can_read()
+        && hub.store.can_use_memory();
     services.allowed_project_ids = context.allowed_project_ids.clone();
     Ok(RunCallState {
         stream_id,
@@ -2209,6 +2243,7 @@ fn memory_list(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject> {
         return Err(params_err("memory.list params must be an object"));
     }
     let compact = params.get("forCompaction") == Some(&Value::Bool(true));
+    let project = params.get("withInsights") == Some(&Value::Bool(true));
     let options: WorkspaceMemorySearchOptions =
         serde_json::from_value(params).map_err(|error| params_err(error.to_string()))?;
     let mut entries = hub
@@ -2220,6 +2255,10 @@ fn memory_list(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject> {
         return Ok(json!({ "entries": entries, "forCompaction": true }));
     }
     let mut catalog = json!({ "entries": entries });
+    if project {
+        catalog["insights"] = json!(worldbase_memory::memory_insights(&entries));
+        catalog["insightsPartial"] = json!(entries.len() > 1024);
+    }
     for (index, entry) in entries.iter().enumerate() {
         if worldbase_memory::memory_needs_repair(entry) {
             catalog["entries"][index]["needsRepair"] = Value::Bool(true);
@@ -2292,8 +2331,13 @@ fn memory_compact_status(hub: &Arc<Hub>) -> Result<Value, ErrorObject> {
     Ok(serde_json::to_value(hub.store.memory_compaction_status()).unwrap_or_else(|_| json!({})))
 }
 
-fn memory_ingest(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject> {
+fn memory_ingest(hub: &Arc<Hub>, mut params: Value) -> Result<Value, ErrorObject> {
     validate_memory_ingest_params(&params)?;
+    // A historic client-supplied list cannot attest execution or its result.
+    // Only the successful root turn can contribute a verified workflow.
+    if let Some(object) = params.as_object_mut() {
+        object.remove("toolNames");
+    }
     let entries = hub
         .store
         .ingest_workspace_memories(&params)

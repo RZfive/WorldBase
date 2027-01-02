@@ -25,22 +25,24 @@ fn visible(msg: &ChatMessage) -> bool {
         && !msg.content.trim().is_empty()
 }
 
-fn export(store: &Store, id: &str) -> Result<()> {
+fn export(store: &Store, id: &str) -> Result<Option<i64>> {
     ensure!(safe_id(id), "无效会话 ID");
     let root = workspace(store, id)?.context("缺少会话工作目录")?;
     let meta = store.get_conversation(id)?.context("找不到会话")?;
-    let messages = store.with_message_history(id, |history| {
+    let (messages, last_id) = store.with_message_history(id, |history| {
         let mut messages = Vec::new();
+        let mut last_id = 0;
         for row in history {
             let msg = row?;
             if visible(&msg) {
+                last_id = msg.id;
                 messages.push(json!({"id": format!("cli-{}", msg.id), "role": msg.role, "content": msg.content}));
             }
         }
-        Ok(messages)
+        Ok((messages, last_id))
     })?;
     if messages.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
     let name = Path::new(&root)
         .file_name()
@@ -67,13 +69,20 @@ fn export(store: &Store, id: &str) -> Result<()> {
     serde_json::to_writer(tmp.as_file_mut(), &snapshot)?;
     tmp.as_file().sync_all()?;
     tmp.persist(dir.join(format!("cli-{id}.json")))?;
-    Ok(())
+    Ok(Some(last_id))
 }
 
-pub fn publish(store: &Store, id: &str) {
+pub fn publish(store: &Store, id: &str, history: bool) {
     // A completed model turn is durable even when the inbox isn't writable.
     // Never ask callers of exec to retry and duplicate its tool operations.
-    if export(store, id).is_err() {
+    let saved = export(store, id);
+    if let Ok(Some(last_id)) = saved {
+        if history {
+            if let Err(error) = store.register_cli_projection(id, last_id) {
+                tracing::warn!(%error, "could not register local conversation for recall");
+            }
+        }
+    } else if saved.is_err() {
         let warning = "会话已保存到本机数据库，但写入桌面同步目录失败";
         if crate::tui::active() {
             crate::tui::notice(warning);

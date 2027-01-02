@@ -1,5 +1,6 @@
 import type { ConversationStorageDetails } from '../../shared/storage-management.js'
 import fs from 'node:fs'
+import { createHash } from 'node:crypto'
 import path from 'node:path'
 import { isCompanionThread } from '../../shared/companion.js'
 import type { ChatMessage, Conversation, ConversationListEntry } from './chat-history.js'
@@ -281,6 +282,29 @@ export class ChatHistoryStorage {
     this.summaries = indexCatalog(convos)
     this.writeCatalog()
     return convos.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+  }
+
+  /** Display only. Never load messages, resolve paths, or expand the set of memory scopes. */
+  memoryFolderNames (scopeIds: string[]): Record<string, string> {
+    const names: Record<string, string> = {}
+    if (!this.summaries) return names
+    const wanted = new Set(scopeIds)
+    const seen = new Set<string>()
+    for (const row of this.summaries.values()) {
+      if (!wanted.size) break
+      const root = row.workspaceRootPath
+      if (!root || typeof root !== 'string' || seen.has(root) || !path.isAbsolute(root) ||
+          row.groupId || row.channelBindingId || isCompanionThread(row.id)) continue
+      seen.add(root)
+      const name = path.basename(root).trim()
+      if (!name || name === '.' || name === '..' || /[\p{Cc}\p{Cf}\\/]/u.test(name)) continue
+      // Keep byte order and alphabet in sync with worldbase_memory::folder_scope_id.
+      const bytes = createHash('sha256').update(root).digest().subarray(0, 16)
+      let key = 'folder-'
+      for (const byte of bytes) key += String.fromCharCode(97 + (byte >> 4), 97 + (byte & 15))
+      if (wanted.delete(key)) names[key] = name
+    }
+    return names
   }
 
   /** List only lightweight catalog rows. Full conversation files are not read. */

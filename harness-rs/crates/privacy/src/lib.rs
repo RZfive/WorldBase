@@ -113,7 +113,9 @@ static PATH_MASK: LazyLock<Regex> = LazyLock::new(|| {
 /// Generic masks, malformed aliases, or request tags that are still present
 /// after authorized restoration cannot identify a durable fact.
 pub fn has_unresolved_mask(text: &str) -> bool {
-    PATH_MASK.is_match(text)
+    static CONTACT_MARKER: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)WB_(?:email|phone|idCard|bankCard)_").unwrap());
+    PATH_MASK.is_match(text) || CONTACT_MARKER.is_match(text)
 }
 
 /// Do not split a recognizable value before the chat redactor gets to see
@@ -128,6 +130,76 @@ pub fn memory_excerpt(text: &str, limit: usize) -> String {
         .find(|m| m.end() > cut)
         .map_or(cut, |m| m.start());
     format!("{}…", &text[..end])
+}
+
+/// A window around a UTF-8 byte boundary. Both cuts protect the original
+/// values before redaction. Ellipses count toward the caller's budget.
+pub fn memory_window(text: &str, focus: usize, limit: usize) -> String {
+    if limit == 0 {
+        return String::new();
+    }
+    if text.chars().nth(limit).is_none() {
+        return text.to_owned();
+    }
+    let focus = if text.is_char_boundary(focus) {
+        focus
+    } else {
+        0
+    };
+    let mut start = text[..focus]
+        .char_indices()
+        .rev()
+        .nth((limit / 4).min(240))
+        .map_or(0, |(pos, _)| pos);
+    if start > 0 {
+        if let Some(hit) = PATTERN
+            .find_iter(text)
+            .take_while(|m| m.start() < start)
+            .find(|m| m.end() > start)
+        {
+            start = if hit.end() <= focus {
+                hit.end()
+            } else {
+                hit.start()
+            };
+        }
+    }
+    let prefix = if start > 0 { "…" } else { "" };
+    let available = limit - usize::from(start > 0);
+    if available == 0 {
+        return prefix.to_owned();
+    }
+    let rest = &text[start..];
+    if rest.chars().nth(available).is_none() {
+        return format!("{prefix}{rest}");
+    }
+    format!("{prefix}{}", memory_excerpt(rest, available - 1))
+}
+
+#[test]
+fn windows_cut_neither_side_of_credentials_and_keep_the_focus() {
+    let value = "user-sample+long-address@example.org";
+    let text = format!(
+        "{} {value} 结果 微调 {}",
+        "界".repeat(100),
+        "长".repeat(100)
+    );
+    for n in 0..90 {
+        let fragment = memory_window(&text, text.find("结果").unwrap(), n);
+        assert!(fragment.chars().count() <= n);
+        assert!(
+            !fragment.contains('@') && !fragment.contains("org"),
+            "{fragment}"
+        );
+        if n > 12 {
+            assert!(fragment.contains("结果"));
+        }
+    }
+    let focus = text.find(value).unwrap();
+    let fragment = memory_window(&text, focus, 85);
+    assert!(fragment.contains(value));
+    assert!(!memory_window(&text, focus, 34).contains("user-"));
+    assert!(memory_window(&text, 1, 17).chars().count() <= 17);
 }
 
 #[test]
@@ -145,21 +217,87 @@ fn memory_excerpt_avoids_partial_secrets_and_contacts() {
     }
 }
 
-/// Return only literal contact/identity fields present in this text. Do
-/// not make credentials, session keys, or the redaction history searchable.
-pub fn memory_identifiers(text: &str) -> Vec<String> {
+// Keep redaction and exact local lookups on the same field boundaries.
+// A substring search for the value can point inside a different email.
+fn detected_values(text: &str) -> impl Iterator<Item = (&'static str, regex::Match<'_>, bool)> {
+    let mut search = 0;
+    std::iter::from_fn(move || loop {
+        let c = PATTERN.captures_at(text, search)?;
+        let field = kind(&c);
+        let matched = c.get(0).unwrap();
+        search = matched.end();
+        if let Some(resume) = syntax::skip_assignment(text, &c) {
+            // Skip the syntax only. An operand, environment path or nested
+            // object can still contain a standalone credential or contact.
+            search = resume;
+            continue;
+        }
+        if matches!(field, "idCard" | "phone" | "bankCard")
+            && (text[..matched.start()].ends_with(|ch: char| ch.is_ascii_digit())
+                || text[matched.end()..].starts_with(|ch: char| ch.is_ascii_digit()))
+        {
+            continue;
+        }
+        let value = [
+            "key_block",
+            "double",
+            "single",
+            "bare",
+            "bearer",
+            "url_password",
+        ]
+        .iter()
+        .find_map(|name| c.name(name))
+        .unwrap_or(matched);
+        if is_tag(value.as_str()) {
+            continue;
+        }
+        return Some((field, value, value.start() == matched.start()));
+    })
+}
+
+/// UTF-8 byte offsets of literal identifiers, in source order. The first
+/// classification of each literal wins, as for request redaction. Never
+/// index a value classified as a credential, a chat alias or a session key.
+pub fn memory_identifier_spans(text: &str) -> Vec<(usize, &str)> {
     if !text.contains('@') && text.bytes().filter(u8::is_ascii_digit).take(11).count() < 11 {
         return Vec::new();
     }
-    let mut mask = Redactor::default();
-    mask.mask(&mut text.to_owned());
-    let mut ids = mask
-        .hits()
-        .filter(|(field, _, _)| matches!(*field, "phone" | "email" | "idCard" | "bankCard"))
-        .map(|(_, value, _)| value.to_owned())
-        .collect::<Vec<_>>();
-    ids.reverse();
-    ids
+    let mut seen = std::collections::HashSet::new();
+    detected_values(text)
+        .filter_map(|(field, value, _)| {
+            if seen.insert(value.as_str())
+                && matches!(field, "phone" | "email" | "idCard" | "bankCard")
+            {
+                Some((value.start(), value.as_str()))
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+/// Return only literal contact/identity fields present in this text. Do
+/// not make credentials, session keys, or the redaction history searchable.
+pub fn memory_identifiers(text: &str) -> Vec<String> {
+    memory_identifier_spans(text)
+        .into_iter()
+        .map(|(_, value)| value.to_owned())
+        .collect()
+}
+
+#[test]
+fn contact_positions_preserve_full_values_and_credential_precedence() {
+    let text = "malex@example.org alex@example.org password=hidden@example.org hidden@example.org";
+    assert_eq!(
+        memory_identifier_spans(text),
+        [(0, "malex@example.org"), (18, "alex@example.org")]
+    );
+    let repeated = "before 013812345678, after 13812345678, again 13812345678";
+    assert_eq!(
+        memory_identifier_spans(repeated),
+        [(repeated.find("after ").unwrap() + 6, "13812345678")]
+    );
 }
 
 /// Shell text is executable, so even a valid request alias must never be
@@ -233,6 +371,31 @@ pub struct Redactor {
     aliases: HashMap<String, Alias>,
 }
 
+// A later request may contain a previous alias. Avoid issuing one whose
+// digits would be redacted again as a phone or card. Keep existing spellings
+// when safe, and never exempt tag-shaped strings from privacy checks.
+fn chat_alias(key: &Hmac<Sha256>, field: &str, value: &str) -> String {
+    for attempt in 0u8..8 {
+        let mut mac = key.clone();
+        if attempt != 0 {
+            // Separate retries from the ordinary field namespace.
+            mac.update(&[0, attempt]);
+        }
+        mac.update(field.as_bytes());
+        mac.update(&[0]);
+        mac.update(value.as_bytes());
+        let digest = mac.finalize().into_bytes();
+        // Both clients and their path guards expect hex + decimal.
+        let prefix = u64::from_be_bytes(digest[..8].try_into().unwrap());
+        let suffix = u32::from_be_bytes(digest[8..12].try_into().unwrap());
+        let tag = format!("[WB_{field}_{prefix:016x}_{suffix}]");
+        if !PATTERN.is_match(&tag) {
+            return tag;
+        }
+    }
+    format!("[REDACTED_{field}]")
+}
+
 impl Redactor {
     pub fn for_chat() -> Self {
         Self::for_session(&uuid::Uuid::new_v4(), "")
@@ -266,18 +429,7 @@ impl Redactor {
                 path,
                 field: field.to_string(),
                 tag: match &self.chat_key {
-                    Some(key) => {
-                        let mut mac = key.clone();
-                        mac.update(field.as_bytes());
-                        mac.update(&[0]);
-                        mac.update(value.as_bytes());
-                        let digest = mac.finalize().into_bytes();
-                        // Preserve the hex + decimal grammar used by both
-                        // clients, including their invalid-path guards.
-                        let prefix = u64::from_be_bytes(digest[..8].try_into().unwrap());
-                        let suffix = u32::from_be_bytes(digest[8..12].try_into().unwrap());
-                        format!("[WB_{field}_{prefix:016x}_{suffix}]")
-                    }
+                    Some(key) => chat_alias(key, field, value),
                     None => format!("[REDACTED_{field}]"),
                 },
             })
@@ -300,6 +452,8 @@ impl Redactor {
         Some(Restorer(
             self.aliases
                 .into_iter()
+                // Generic masks carry no authority to reveal a literal.
+                .filter(|(_, alias)| alias.tag.starts_with("[WB_"))
                 .map(|(value, alias)| {
                     (
                         alias.tag,
@@ -450,42 +604,12 @@ impl Redactor {
         }
         let mut result = String::new();
         let mut copied = 0;
-        let mut search = 0;
-        while let Some(c) = PATTERN.captures_at(text, search) {
-            let field = kind(&c);
-            let matched = c.get(0).unwrap();
-            search = matched.end();
-            if let Some(resume) = syntax::skip_assignment(text, &c) {
-                // Skip the syntax only. An operand, environment path or nested
-                // object can still contain a standalone credential or contact.
-                search = resume;
-                continue;
-            }
-            if matches!(field, "idCard" | "phone" | "bankCard")
-                && (text[..matched.start()].ends_with(|ch: char| ch.is_ascii_digit())
-                    || text[matched.end()..].starts_with(|ch: char| ch.is_ascii_digit()))
-            {
-                continue;
-            }
-            let value = [
-                "key_block",
-                "double",
-                "single",
-                "bare",
-                "bearer",
-                "url_password",
-            ]
-            .iter()
-            .find_map(|name| c.name(name))
-            .unwrap_or(matched);
-            if is_tag(value.as_str()) {
-                continue;
-            }
+        for (field, value, standalone) in detected_values(text) {
             result.push_str(&text[copied..value.start()]);
             result.push_str(&self.substitute(
                 field,
                 value.as_str(),
-                value.start() == matched.start() && in_path(text, value.start(), value.end()),
+                standalone && in_path(text, value.start(), value.end()),
             ));
             copied = value.end();
         }
@@ -564,6 +688,7 @@ struct Replacement {
 /// Separate state for each stream of text (answer or reasoning).
 #[derive(Default)]
 pub struct ReplyBuffer {
+    flushed: bool,
     partial: String,
     location: Location,
 }
@@ -596,11 +721,91 @@ impl Location {
     }
 }
 
+// An unbracketed list can only be restored as a complete display value.
+// Keep SSE buffering bounded even for a malformed or never-ending reply.
+const MAX_BARE_DISPLAY_BYTES: usize = 512;
+const MAX_BARE_CONTACTS: usize = 8;
+
 impl Restorer {
+    // Some readers return the exact opaque value without the surrounding
+    // Markdown brackets when asked to output only a contact. Only consider
+    // a standalone, complete token. No prefix, substring or fuzzy matching.
+    // Never use this for paths, command arguments, credentials or rich text.
+    fn plain_contact(&self, text: &str) -> Option<String> {
+        let token = text.trim();
+        if token.len() > 60 || !(token.starts_with("WB_email_") || token.starts_with("WB_phone_")) {
+            return None;
+        }
+        let alias = format!("[{token}]");
+        let entry = self.0.get(&alias)?;
+        if entry.path || !memory_identifiers(&entry.value).contains(&entry.value) {
+            return None;
+        }
+        Some(text.replacen(token, &entry.value, 1))
+    }
+
+    /// An answer may also be a list, with one exact contact per line.
+    /// Do not restore a valid prefix when another line is unknown. Never
+    /// apply this compatibility rule to commands, search text or paths.
+    fn plain_display(&self, text: &str) -> Option<String> {
+        if text.len() > MAX_BARE_DISPLAY_BYTES || !text.trim_start().starts_with("WB_") {
+            return None;
+        }
+        if !text.trim().contains('\n') {
+            return self.plain_contact(text);
+        }
+        let mut out = String::with_capacity(text.len());
+        for (index, line) in text.split_inclusive('\n').enumerate() {
+            if index >= MAX_BARE_CONTACTS {
+                return None;
+            }
+            out.push_str(&self.plain_contact(line)?);
+        }
+        Some(out)
+    }
+
+    pub fn restore_display(&self, text: &str) -> String {
+        self.plain_display(text)
+            .unwrap_or_else(|| self.restore(text))
+    }
+
+    /// A contact-shaped token pasted into a new chat looks like an
+    /// issued token to the model. Report only whether its one explicit
+    /// reference lacks a binding in this request. No original is returned.
+    pub fn unbound_contact(&self, text: &str) -> bool {
+        if !text.contains("[WB_") && !text.contains("[REDACTED_") {
+            return false;
+        }
+        let mut tags = TAG.find_iter(text);
+        let Some(tag) = tags.next() else { return false };
+        let token = tag.as_str();
+        if self.0.contains_key(token)
+            || tags.next().is_some()
+            || ![
+                "[WB_email_",
+                "[WB_phone_",
+                "[REDACTED_email]",
+                "[REDACTED_phone]",
+            ]
+            .iter()
+            .any(|prefix| token.starts_with(prefix))
+        {
+            return false;
+        }
+        // A separate, unmasked identifier might support a different
+        // lookup even when a quoted placeholder does not.
+        memory_identifiers(&text[..tag.start()]).is_empty()
+            && memory_identifiers(&text[tag.end()..]).is_empty()
+    }
+
     /// Only the built-in, scoped memory search can resolve contacts locally.
     /// No generic mask, credential, previous request tag or partial expansion
     /// can become a lookup. Never guess the inverse of a redacted embedding.
     pub fn restore_memory_query(&self, query: &mut String) -> bool {
+        if let Some(contact) = self.plain_contact(query) {
+            *query = contact;
+            return true;
+        }
         if !has_unresolved_mask(query) {
             return true;
         }
@@ -687,6 +892,20 @@ impl Restorer {
     pub fn delta(&self, buffer: &mut ReplyBuffer, delta: &str) -> String {
         let pending = &mut buffer.partial;
         pending.push_str(delta);
+        // Bare tokens have no explicit terminator. Wait until the end
+        // of a possible list so a trailing digit cannot change a value.
+        if !buffer.flushed && pending.len() <= MAX_BARE_DISPLAY_BYTES {
+            let value = pending.trim();
+            if ["WB_email_", "WB_phone_"].iter().any(|prefix| {
+                prefix.starts_with(value)
+                    || (value.starts_with(prefix)
+                        && value
+                            .chars()
+                            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c.is_whitespace()))
+            }) {
+                return String::new();
+            }
+        }
         let end = pending
             .rfind('[')
             .filter(|&i| {
@@ -700,8 +919,19 @@ impl Restorer {
             })
             .unwrap_or(pending.len());
         let out = self.expand(&mut buffer.location, &pending[..end]);
+        buffer.flushed |= end != 0;
         pending.drain(..end);
         out
+    }
+
+    pub fn finish_display(&self, buffer: &mut ReplyBuffer) -> Option<String> {
+        let pending = buffer.finish()?;
+        if !buffer.flushed {
+            if let Some(contact) = self.plain_display(&pending) {
+                return Some(contact);
+            }
+        }
+        Some(pending)
     }
 }
 
@@ -709,6 +939,100 @@ impl Restorer {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn restore_only_a_list_of_complete_current_contact_tokens_for_display() {
+        let mut mask = Redactor::for_chat();
+        let a = "Flint+qa@example.com";
+        let b = "+86 138-0013-8000";
+        let mut tag = a.to_string();
+        let mut second = b.to_string();
+        assert!(mask.mask(&mut tag));
+        assert!(mask.mask(&mut second));
+        let name = &tag[1..tag.len() - 1];
+        let number = &second[1..second.len() - 1];
+        let restore = mask.into_restorer().unwrap();
+        let positive = format!("{number}  \r\n  {name}\n");
+        let negative = [
+            format!("{name}\n{number}2"),
+            format!("{name}\nWB_phone_broken"),
+            format!("{name}\n{name}.txt"),
+            format!("{name} {number}"),
+            format!("{name}\nhttps://example.org/{number}"),
+            format!("{name}\n\n{number}"),
+            format!("\u{200b}{name}\n{number}"),
+            format!("{name}\n{number}\nplease explain"),
+            format!("> {name}\n{number}"),
+            format!("{name}\n").repeat(9),
+            format!("{name}\n{number}{}", " ".repeat(512)),
+        ];
+        for (input, want) in std::iter::once((&positive, format!("{b}  \r\n  {a}\n")))
+            .chain(negative.iter().map(|s| (s, s.clone())))
+        {
+            assert_eq!(restore.restore_display(input), want);
+            assert_eq!(Restorer::default().restore_display(input), *input);
+            assert!(!restore.restore_memory_query(&mut input.clone()));
+            assert!(!restore.restore_path(&mut input.clone()));
+            let mut pending = ReplyBuffer::default();
+            let mut out = String::new();
+            for ch in input.chars() {
+                out.push_str(&restore.delta(&mut pending, &ch.to_string()));
+                assert!(pending.partial.len() <= 512);
+            }
+            out.push_str(&restore.finish_display(&mut pending).unwrap_or_default());
+            assert_eq!(out, want);
+        }
+    }
+
+    #[test]
+    fn a_bare_contact_requires_the_entire_current_token_and_an_isolated_value() {
+        for contact in ["amanda+alpha@example.org", "13800138000"] {
+            let mut mask = Redactor::for_chat();
+            let mut tag = contact.to_owned();
+            assert!(mask.mask(&mut tag));
+            let restore = mask.into_restorer().unwrap();
+            let token = &tag[1..tag.len() - 1];
+            let mut query = token.to_owned();
+            assert!(restore.restore_memory_query(&mut query));
+            assert_eq!(query, contact);
+            assert!(!restore.restore_path(&mut token.to_owned()));
+            assert_eq!(Restorer::default().restore_display(token), token);
+            for (input, expected) in [
+                (token.to_owned(), contact.to_owned()),
+                (format!(" {token}\n"), format!(" {contact}\n")),
+                (format!("{token}1"), format!("{token}1")),
+                (
+                    format!("https://example.org/{token}"),
+                    format!("https://example.org/{token}"),
+                ),
+                (format!("a {token}"), format!("a {token}")),
+                (format!("[{token}"), format!("[{token}")),
+                (format!("{token}]"), format!("{token}]")),
+            ] {
+                assert_eq!(restore.restore_display(&input), expected);
+                let mut buf = ReplyBuffer::default();
+                let mut result: String = input
+                    .chars()
+                    .map(|c| restore.delta(&mut buf, &c.to_string()))
+                    .collect();
+                result.push_str(&restore.finish_display(&mut buf).unwrap_or_default());
+                assert_eq!(result, expected);
+                if input == expected {
+                    assert!(!restore.restore_memory_query(&mut input.clone()));
+                }
+            }
+        }
+        assert!(has_unresolved_mask("查一下 WB_email_short"));
+        let mut mask = Redactor::for_chat();
+        let mut secret = "password=keep-it-private".to_owned();
+        mask.mask(&mut secret);
+        let restore = mask.into_restorer().unwrap();
+        let bare = secret
+            .trim_start_matches("password=[")
+            .trim_end_matches(']');
+        assert_eq!(restore.restore_display(bare), bare);
+        assert!(!restore.restore_memory_query(&mut bare.to_owned()));
+    }
 
     #[test]
     fn advertised_fields_are_hidden_in_transit_and_restored_locally() {

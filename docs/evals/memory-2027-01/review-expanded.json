@@ -1,0 +1,33 @@
+{
+  "candidate_coverage": {
+    "all20": 462,
+    "hit20": 470,
+    "n": 470
+  },
+  "dataset_sha256": "d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442",
+  "evidence_sha256": "931f3d16176f22163fe5c702cc70fb17401019ec42b789e2473b171af8ad42d2",
+  "max_tokens": 64,
+  "model": "deepseek/deepseek-v4.1-flash-1214",
+  "ranks_sha256": "52b55651d8bbe2f523c664fa79668a3721bf31792a204a210a6f560b49caa338",
+  "responses": {
+    "invalid": 1,
+    "none": 40,
+    "valid": 459
+  },
+  "reviewed_sha256": "18289fedfc5f5688793b7548493e6a81e7039dbf6d37722e0bc7ae6460aa6be0",
+  "stage": "review",
+  "temperature": 0,
+  "usage": {
+    "catalog_checks": [
+      "2027-01-01T12:02:40.000Z",
+      "2027-01-01T20:24:24.000Z"
+    ],
+    "requests": 500,
+    "sha256": "2cbd80dbaa36c1a7dbbcbc98267709ff3dcecb93a6aa5c81aecda85e2f58cb6d",
+    "tokens": {
+      "cached": 3840,
+      "input": 1901541,
+      "output": 2057
+    }
+  }
+}

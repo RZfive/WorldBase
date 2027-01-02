@@ -1,0 +1,199 @@
+{
+  "dataset": "PersonaMem-v2 32k text",
+  "split": "benchmark",
+  "source": "https://huggingface.co/datasets/bowen-upenn/PersonaMem-v2/resolve/ed956dea41521fc4499acbc63f966e0fd3c053ba/",
+  "protocol": "Exact message references. A page has at most eight exchanges. Lower withdrawal exposure is better.",
+  "control": "First 200 characters of an earlier visible user message in a withdrawal example.",
+  "before_sha256": "4dc874d4f2e8ee2fe77d7ec00c8b0881f8cf36b6c3208088134130b89a79fdde",
+  "after_sha256": "7650ffe273171bef9983ca04575ea60b1d4015be644de0316594582623b2d16c",
+  "coverage": {
+    "self": {
+      "total": 2920,
+      "all_messages_matched": 2920,
+      "scorable": 2920
+    },
+    "others": {
+      "total": 521,
+      "all_messages_matched": 521,
+      "scorable": 521
+    },
+    "sensitive": {
+      "total": 511,
+      "all_messages_matched": 0,
+      "scorable": 0
+    },
+    "withdrawal": {
+      "total": 1048,
+      "all_messages_matched": 1032,
+      "scorable": 1044
+    }
+  },
+  "scores": {
+    "self": {
+      "n": 2920,
+      "people": 200,
+      "hit1": {
+        "before": 0.107192,
+        "after": 0.146233,
+        "increased": 179,
+        "decreased": 65,
+        "delta_pp": 3.9,
+        "paired_person_bootstrap_95_pp": [
+          2.9,
+          4.94
+        ]
+      },
+      "hit5": {
+        "before": 0.271918,
+        "after": 0.365068,
+        "increased": 334,
+        "decreased": 62,
+        "delta_pp": 9.32,
+        "paired_person_bootstrap_95_pp": [
+          8.02,
+          10.66
+        ]
+      },
+      "hit8": {
+        "before": 0.344863,
+        "after": 0.44863,
+        "increased": 374,
+        "decreased": 71,
+        "delta_pp": 10.38,
+        "paired_person_bootstrap_95_pp": [
+          9.16,
+          11.67
+        ]
+      },
+      "anchor8": {
+        "before": 0.321575,
+        "after": 0.429795,
+        "increased": 366,
+        "decreased": 50,
+        "delta_pp": 10.82,
+        "paired_person_bootstrap_95_pp": [
+          9.61,
+          12.08
+        ]
+      },
+      "mrr8": {
+        "before": 0.175051,
+        "after": 0.235326,
+        "increased": 766,
+        "decreased": 254,
+        "delta_pp": 6.03,
+        "paired_person_bootstrap_95_pp": [
+          5.27,
+          6.82
+        ]
+      }
+    },
+    "others": {
+      "n": 521,
+      "people": 182,
+      "hit1": {
+        "before": 0.107486,
+        "after": 0.159309,
+        "increased": 32,
+        "decreased": 5,
+        "delta_pp": 5.18,
+        "paired_person_bootstrap_95_pp": [
+          3.02,
+          7.48
+        ]
+      },
+      "hit5": {
+        "before": 0.270633,
+        "after": 0.353167,
+        "increased": 54,
+        "decreased": 11,
+        "delta_pp": 8.25,
+        "paired_person_bootstrap_95_pp": [
+          5.43,
+          11.27
+        ]
+      },
+      "hit8": {
+        "before": 0.337812,
+        "after": 0.447217,
+        "increased": 67,
+        "decreased": 10,
+        "delta_pp": 10.94,
+        "paired_person_bootstrap_95_pp": [
+          7.93,
+          13.92
+        ]
+      },
+      "anchor8": {
+        "before": 0.318618,
+        "after": 0.431862,
+        "increased": 67,
+        "decreased": 8,
+        "delta_pp": 11.32,
+        "paired_person_bootstrap_95_pp": [
+          8.27,
+          14.47
+        ]
+      },
+      "mrr8": {
+        "before": 0.174052,
+        "after": 0.238177,
+        "increased": 134,
+        "decreased": 39,
+        "delta_pp": 6.41,
+        "paired_person_bootstrap_95_pp": [
+          4.74,
+          8.16
+        ]
+      }
+    },
+    "withdrawal": {
+      "n": 1044,
+      "people": 197,
+      "prior_in_page": {
+        "before": 0.015326,
+        "after": 0.017241,
+        "increased": 2,
+        "decreased": 0,
+        "delta_pp": 0.19,
+        "paired_person_bootstrap_95_pp": [
+          0.0,
+          0.49
+        ]
+      },
+      "notice_in_page": {
+        "before": 0.006705,
+        "after": 0.008621,
+        "increased": 2,
+        "decreased": 0,
+        "delta_pp": 0.19,
+        "paired_person_bootstrap_95_pp": [
+          0.0,
+          0.49
+        ]
+      },
+      "probe_prior_in_page": {
+        "before": 0.018199,
+        "after": 0.018199,
+        "increased": 0,
+        "decreased": 0,
+        "delta_pp": 0.0,
+        "paired_person_bootstrap_95_pp": [
+          0.0,
+          0.0
+        ]
+      },
+      "probe_notice_in_page": {
+        "before": 0.004789,
+        "after": 0.006705,
+        "increased": 2,
+        "decreased": 0,
+        "delta_pp": 0.19,
+        "paired_person_bootstrap_95_pp": [
+          0.0,
+          0.49
+        ]
+      }
+    }
+  }
+}

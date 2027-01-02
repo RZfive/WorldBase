@@ -10,9 +10,12 @@ import UiTabsList from '../ui/tabs/TabsList.vue'
 import UiTabsTrigger from '../ui/tabs/TabsTrigger.vue'
 import UiTabsContent from '../ui/tabs/TabsContent.vue'
 import { renderMarkdown } from '../chat/markdown'
-import { hasAdditionalMemoryDetails, memoryState, memoryTypes, memoryScopes } from '../../utils/memory-card-content.js'
+import { hasAdditionalMemoryDetails, memoryDisplay, memoryState, memoryTypes, memoryScopes, observationState, visibleMemoryTags } from '../../utils/memory-card-content.js'
 import MemoryEditorDialog from './MemoryEditorDialog.vue'
 import MemoryModelSettings from './MemoryModelSettings.vue'
+import MemoryOverview from './MemoryOverview.vue'
+import MemoryReflections from './MemoryReflections.vue'
+import MemoryPreferencesSection from './MemoryPreferencesSection.vue'
 
 defineEmits<{ navigate: [id: 'agent-workspace' | 'providers'] }>()
 const { t, locale } = useI18n()
@@ -20,6 +23,49 @@ const tab = ref('entries')
 const modelSettings = ref<InstanceType<typeof MemoryModelSettings>>()
 const compacting = ref(false)
 const catalog = shallowRef<MemoryEntry[]>([])
+const insights = shallowRef<MemoryLibrary['insights']>([])
+const insightsPartial = ref(false)
+const folderNames = shallowRef<Record<string, string>>({})
+const preferences = shallowRef<MemoryPreferences>()
+const preferenceError = ref('')
+const changing = ref(false)
+const canSummarize = !!window.electronAPI?.getMemoryLibrary
+const canConfigure = !!window.electronAPI?.memoryPreferences
+let poll: ReturnType<typeof setTimeout> | undefined
+let requestId = 0
+const summary = computed(() => {
+  const settings = preferences.value
+  if (!settings) return modelSettings.value?.summary
+  if (!settings.useMemory) return t(settings.updateMemory ? 'settings.memory.control.learningOnly' : 'settings.memory.control.off')
+  if (!settings.updateMemory) return t('settings.memory.control.readOnly')
+  if (settings.searchMode === 'device') return t('settings.memory.control.status.' + settings.device.phase)
+  if (settings.searchMode === 'lexical') return t('settings.memory.control.mode.lexical')
+  return modelSettings.value?.summary
+})
+async function configure (patch?: MemoryPreferencesUpdate) {
+  if (!canConfigure || !window.electronAPI || changing.value) return
+  const id = ++requestId
+  clearTimeout(poll)
+  if (patch) changing.value = true
+  try {
+    const result = await window.electronAPI.memoryPreferences(patch)
+    if (id !== requestId) return
+    preferences.value = result
+    preferenceError.value = ''
+    if (['downloading', 'verifying'].includes(result.device.phase) ||
+      (result.device.phase === 'installed' && result.useMemory && result.searchMode === 'device')) {
+      poll = setTimeout(() => { void configure() }, 900)
+    }
+  } catch (error) {
+    if (id === requestId) {
+      preferenceError.value = t('settings.memory.control.error', { message: (error as Error).message })
+      if (patch?.dismissReflection || patch?.clearReflections) notice(preferenceError.value, true)
+    }
+  } finally {
+    if (id === requestId) changing.value = false
+  }
+}
+onUnmounted(() => { requestId++; clearTimeout(poll) })
 const editor = shallowRef<MemoryEntry>()
 const loading = ref(false)
 const loadError = ref('')
@@ -57,11 +103,16 @@ async function loadMemory (size = limit.value) {
   const request = ++sequence
   loading.value = true
   try {
-    const result = await window.electronAPI.listMemory({ limit: Math.min(size + 1, RPC_MAX) })
+    const fetchLimit = Math.min(size + 1, RPC_MAX)
+    const library = canSummarize ? await window.electronAPI.getMemoryLibrary(fetchLimit) : undefined
+    const result = library?.entries ?? await window.electronAPI.listMemory({ limit: fetchLimit })
     if (sequence !== request) return
     limit.value = size
     partial.value = result.length > size || result.length === RPC_MAX
+    folderNames.value = library?.folderNames || {}
     catalog.value = result.slice(0, size)
+    insights.value = library?.insights || []
+    insightsPartial.value = !!library?.insightsPartial
     now.value = Date.now()
     loadError.value = ''
   } catch (error) {
@@ -82,9 +133,14 @@ async function loadNames () {
     }))
   ])
 }
-function scopeLabel (entry: MemoryEntry) {
+function scopeLabel (entry: Pick<MemoryEntry, 'scopeType' | 'scopeId'>) {
   const key = 'settings.memory.scopes.' + entry.scopeType
   if (entry.scopeType === 'user' && entry.scopeId === 'local-user') return t('settings.memory.localUser')
+  if (entry.scopeType === 'project' && /^folder-[a-p]{32}$/.test(entry.scopeId)) {
+    const name = folderNames.value[entry.scopeId]
+    const id = (name ? name + ' · ' : '') + entry.scopeId.slice(-6)
+    return t('settings.memory.overview.folder', { id })
+  }
   return t(key) + ' · ' + (names.get(entry.scopeType + '/' + entry.scopeId) || entry.scopeId)
 }
 const scopeOptions = computed(() => {
@@ -104,20 +160,36 @@ const rows = computed(() => catalog.value.map(entry => {
   const scope = scopeLabel(entry)
   const type = t('settings.memory.types.' + entry.memoryType)
   const origin = t('settings.memory.origins.' + (entry.origin || 'legacy'))
+  const display = memoryDisplay(entry, locale.value)
   return {
-    entry, scope, type, origin,
+    entry, scope, type, origin, display,
     state: memoryState(entry, now.value),
     updated: Date.parse(entry.updatedAt) || 0,
     used: Date.parse(entry.lastUsedAt || '') || 0,
-    text: [entry.title, entry.summary, entry.details, entry.sourceText, ...entry.tags, type,
+    text: [display.title, display.summary, entry.title, entry.summary, entry.details, entry.sourceText, ...visibleMemoryTags(entry), type,
       scope, entry.scopeId, origin].join('\n').normalize('NFKC').toLowerCase()
   }
 }))
+const specialFilters = ['pending', 'grouped', 'revisions', 'workflow'] as const
+function isSpecial (key: string, entry: MemoryEntry) {
+  if (key === 'pending') return observationState(entry) === 'learning' && memoryState(entry, now.value) === 'active'
+  if (key === 'workflow') return entry.memoryType === 'step'
+  if (key === 'grouped') return (entry.evidenceCount || 1) > 1 && memoryState(entry, now.value) === 'active'
+  if (key === 'revisions') return (entry.revision || 1) > 1 && memoryState(entry, now.value) === 'active'
+  return false
+}
+function openLibrary (key: string) {
+  resetFilters()
+  active.value = key
+  tab.value = 'entries'
+}
 const groups = computed(() => [
   { key: 'all', count: rows.value.length },
   { key: 'preferences', count: rows.value.filter(row => row.entry.memoryType === 'user_trait').length },
   { key: 'pinned', count: rows.value.filter(row => row.entry.pinned).length },
-  { key: 'inactive', count: rows.value.filter(row => row.state !== 'active').length }
+  { key: 'inactive', count: rows.value.filter(row => row.state !== 'active').length },
+  ...(canSummarize ? specialFilters.map(key => ({ key, count: catalog.value.filter(e => isSpecial(key, e)).length }))
+    .filter(g => g.count > 0 && (['pending', 'workflow'].includes(g.key) || active.value === g.key)) : [])
 ])
 const matches = computed(() => {
   const terms = query.value.normalize('NFKC').toLowerCase().trim().split(/\s+/).filter(Boolean)
@@ -125,6 +197,7 @@ const matches = computed(() => {
     (active.value !== 'preferences' || entry.memoryType === 'user_trait') &&
     (active.value !== 'pinned' || entry.pinned) &&
     (active.value !== 'inactive' || state !== 'active') &&
+    (!specialFilters.some(k => k === active.value) || isSpecial(active.value, entry)) &&
     (!filters.type || entry.memoryType === filters.type) &&
     (!filters.scope || entry.scopeType === filters.scope) &&
     (!filters.scopeId || entry.scopeId === filters.scopeId) &&
@@ -158,7 +231,7 @@ function notice (message: string, error = false) {
 }
 async function mutate (entry: MemoryEntry, remove = false) {
   if (busy.value || !window.electronAPI) return
-  if (remove && !window.confirm(t('settings.memory.deleteConfirm', { title: entry.title, scope: scopeLabel(entry) }))) return
+  if (remove && !window.confirm(t('settings.memory.deleteConfirm', { title: memoryDisplay(entry, locale.value).title, scope: scopeLabel(entry) }))) return
   saving.value = true
   try {
     const changed = remove ? await window.electronAPI.deleteMemory(entry.id) : await window.electronAPI.pinMemory(entry.id, !entry.pinned)
@@ -180,6 +253,8 @@ async function saved () {
 function canLeave () { return modelSettings.value?.canLeave() !== false }
 defineExpose({ canLeave })
 onMounted(() => {
+  if (canSummarize) tab.value = 'overview'
+  void configure()
   void loadMemory()
   void loadNames()
 })
@@ -189,26 +264,46 @@ onMounted(() => {
   <UiTabs v-model="tab" class="memory-settings">
     <header class="heading ui-window-drag">
       <h2>{{ t('settings.memory.title') }}</h2>
-      <UiButton v-if="tab === 'entries'" type="button" variant="ghost" size="icon-sm" :disabled="loading || busy"
-        :title="t('settings.memory.refresh')" :aria-label="t('settings.memory.refresh')" @click="loadMemory()">
+      <UiButton v-if="tab !== 'models'" type="button" variant="ghost" size="icon-sm" :disabled="loading || busy"
+        :title="t('settings.memory.refresh')" :aria-label="t('settings.memory.refresh')" @click="loadMemory(); configure()">
         <UiIcon name="refresh" />
       </UiButton>
     </header>
     <p class="description">{{ t('settings.memory.description') }}</p>
     <div class="navigation">
       <UiTabsList :aria-label="t('settings.memory.title')">
-        <UiTabsTrigger value="entries">{{ t('settings.memory.entryTitle') }}</UiTabsTrigger>
-        <UiTabsTrigger value="models">{{ t('settings.memory.models') }}</UiTabsTrigger>
+        <UiTabsTrigger v-if="canSummarize" data-memory-tab="overview" value="overview">{{ t('settings.memory.overview.tab') }}</UiTabsTrigger>
+        <UiTabsTrigger data-memory-tab="entries" value="entries">{{ t('settings.memory.entryTitle') }}</UiTabsTrigger>
+        <UiTabsTrigger value="models">{{ t(canConfigure ? 'settings.memory.control.tab' : 'settings.memory.models') }}</UiTabsTrigger>
       </UiTabsList>
-      <UiButton v-if="tab === 'entries' && modelSettings?.summary" type="button" size="xs" variant="ghost"
-        class="semantic" :class="{ issue: modelSettings.hasIssue }" @click="tab = 'models'">
-        <UiIcon :name="modelSettings.hasIssue ? 'alert' : 'search'" />{{ modelSettings.summary }}<UiIcon name="chevron-right" />
+      <UiButton v-if="tab !== 'models' && summary" type="button" size="xs" variant="ghost"
+        class="semantic" :class="{ issue: !!preferenceError }" @click="tab = 'models'">
+        <UiIcon :name="preferenceError ? 'alert' : 'search'" />{{ summary }}<UiIcon name="chevron-right" />
       </UiButton>
     </div>
     <div v-if="feedback" :role="failed ? 'alert' : 'status'" class="notice" :class="{ error: failed }">
       <UiIcon :name="failed ? 'alert' : 'success'" /><span>{{ feedback }}</span>
       <UiButton type="button" variant="ghost" size="icon-xs" :aria-label="t('common.close')" @click="feedback = ''"><UiIcon name="x" /></UiButton>
     </div>
+    <UiTabsContent v-if="canSummarize" value="overview" class="catalog">
+      <div class="scroll-area">
+        <p v-if="loading && !catalog.length" role="status">{{ t('common.loading') }}</p>
+        <div v-else-if="loadError" role="alert" class="notice error">
+          <span>{{ loadError }}</span>
+          <UiButton type="button" size="xs" variant="outline" @click="loadMemory()">{{ t('common.retry') }}</UiButton>
+        </div>
+        <MemoryOverview v-else :entries="catalog" :insights="insights" :settings="preferences" :busy="busy"
+          :partial="partial || insightsPartial" :now="now" :scope-label="scopeLabel" :date-label="formatDate"
+          @open="openLibrary" @pin="mutate($event)" @edit="editor = $event" @remove="mutate($event, true)" @models="tab = 'models'">
+          <template #reflections>
+            <MemoryReflections v-if="preferences?.reflections?.length"
+              :items="preferences.reflections" :busy="changing || busy" :scope-label="scopeLabel"
+              :enabled="preferences.useMemory && preferences.learnWorkflows"
+              @change="configure" @settings="tab = 'models'" />
+          </template>
+        </MemoryOverview>
+      </div>
+    </UiTabsContent>
     <UiTabsContent value="entries" class="catalog">
       <div ref="scroller" class="scroll-area">
         <div class="tools">
@@ -281,29 +376,34 @@ onMounted(() => {
           <p>{{ t(filtered ? 'settings.memory.noMatchesHint' : 'settings.memory.emptyHint') }}</p>
         </div>
         <div v-else class="memory-list" :aria-busy="loading">
-          <article v-for="{ entry, type, scope, origin, state } in matches.slice(0, shown)" :key="entry.id" class="memory-card">
+          <article v-for="{ entry, type, scope, origin, state, display } in matches.slice(0, shown)" :key="entry.id" class="memory-card">
             <span class="kind" :class="entry.memoryType"><UiIcon :name="typeIcons[entry.memoryType] || 'book'" /></span>
             <div class="title">
-              <h3>{{ entry.title }}</h3>
+              <h3>{{ display.title }}</h3>
               <span v-if="state !== 'active'" class="state">{{ t('settings.memory.states.' + state) }}</span>
+              <span v-else-if="observationState(entry)" class="state">{{ t('settings.memory.overview.' + observationState(entry)) }}</span>
             </div>
             <div class="actions">
               <UiButton type="button" variant="ghost" size="icon-sm" :disabled="busy || state !== 'active'" :aria-pressed="entry.pinned"
                 :title="t(entry.pinned ? 'settings.memory.unpin' : 'settings.memory.pin')"
-                :aria-label="t(entry.pinned ? 'settings.memory.unpin' : 'settings.memory.pin') + ' · ' + entry.title" @click="mutate(entry)">
+                :aria-label="t(entry.pinned ? 'settings.memory.unpin' : 'settings.memory.pin') + ' · ' + display.title" @click="mutate(entry)">
                 <UiIcon name="pin" />
               </UiButton>
               <UiButton v-if="state === 'active' || state === 'needs_repair'" type="button" variant="ghost" size="icon-sm" :disabled="busy" :title="t('settings.memory.edit')"
-                :aria-label="t('settings.memory.edit') + ' · ' + entry.title" @click="editor = entry"><UiIcon name="pencil" /></UiButton>
+                :aria-label="t('settings.memory.edit') + ' · ' + display.title" @click="editor = entry"><UiIcon name="pencil" /></UiButton>
               <UiButton type="button" variant="ghost" size="icon-sm" class="delete" :disabled="busy" :title="t('common.delete')"
-                :aria-label="t('common.delete') + ' · ' + entry.title" @click="mutate(entry, true)"><UiIcon name="trash" /></UiButton>
+                :aria-label="t('common.delete') + ' · ' + display.title" @click="mutate(entry, true)"><UiIcon name="trash" /></UiButton>
             </div>
             <div class="body">
+              <p v-if="state === 'pending_confirmation' && entry.origin === 'automatic' && entry.memoryType === 'step' && entry.tags.includes('observed')" class="repair-hint workflow-paused">{{ t('settings.memory.pausedWorkflow') }}</p>
               <p v-if="state === 'needs_repair'" class="repair-hint">{{ t('settings.memory.repairHint') }}</p>
-              <p v-if="entry.summary !== entry.title" class="summary">{{ entry.summary }}</p>
+              <p v-if="display.summary !== display.title" class="summary">{{ display.summary }}</p>
               <div class="meta">
                 <span>{{ type }}</span><span :title="entry.scopeId">{{ scope }}</span>
                 <span>{{ origin }}</span><time v-if="formatDate(entry.updatedAt)" :title="formatDate(entry.updatedAt, true)" :datetime="entry.updatedAt">{{ formatDate(entry.updatedAt) }}</time>
+                <span v-if="(entry.revision || 1) > 1">{{ t('settings.memory.overview.version', { n: entry.revision }) }}</span>
+                <span v-if="(entry.evidenceCount || 1) > 1">{{ t('settings.memory.overview.count', { n: entry.evidenceCount }) }}</span>
+                <span v-if="state === 'active' && entry.expiresAt">{{ t('settings.memory.overview.until', { date: formatDate(entry.expiresAt) }) }}</span>
               </div>
               <details v-if="hasAdditionalMemoryDetails(entry)" class="memory-details" @toggle="onDetailsToggle(entry, $event)">
                 <summary>{{ t('settings.memory.detailsLabel') }}</summary>
@@ -312,8 +412,8 @@ onMounted(() => {
               <details class="memory-source">
                 <summary>{{ t('settings.memory.sourceInfo') }}</summary>
                 <div class="provenance">
-                  <strong v-if="entry.sourceText?.trim()">{{ t('settings.memory.sourceText') }}</strong>
-                  <pre v-if="entry.sourceText?.trim()" tabindex="0">{{ entry.sourceText }}</pre>
+                  <strong v-if="entry.sourceText?.trim()">{{ t(entry.tags.includes('workflow-edit') ? 'settings.memory.overview.latestChange' : entry.sourcePredicate ? 'settings.memory.sourceFragments' : 'settings.memory.sourceText') }}</strong>
+                  <pre v-if="entry.sourceText?.trim()" tabindex="0"><template v-if="entry.sourcePredicate">{{ entry.sourcePredicate }} … </template>{{ entry.sourceText }}</pre>
                   <p v-else class="memory-source-missing">{{ t('settings.memory.sourceUnavailable') }}</p>
                   <dl>
                     <template v-if="entry.sourceConversationId"><dt>{{ t('settings.memory.sourceConversation') }}</dt><dd>{{ entry.sourceConversationId }}</dd></template>
@@ -322,7 +422,7 @@ onMounted(() => {
                     <template v-if="formatDate(entry.lastConfirmedAt)"><dt>{{ t('settings.memory.confirmed') }}</dt><dd>{{ formatDate(entry.lastConfirmedAt, true) }}</dd></template>
                     <dt>{{ t('settings.memory.used') }}</dt><dd>{{ formatDate(entry.lastUsedAt, true) || t('settings.memory.unrecorded') }}</dd>
                     <template v-if="formatDate(entry.expiresAt)"><dt>{{ t('settings.memory.expires') }}</dt><dd>{{ formatDate(entry.expiresAt, true) }}</dd></template>
-                    <template v-if="entry.tags.length"><dt>{{ t('settings.memory.tags') }}</dt><dd>{{ entry.tags.join(' · ') }}</dd></template>
+                    <template v-if="visibleMemoryTags(entry).length"><dt>{{ t('settings.memory.tags') }}</dt><dd>{{ visibleMemoryTags(entry).join(' · ') }}</dd></template>
                   </dl>
                 </div>
               </details>
@@ -335,7 +435,10 @@ onMounted(() => {
       </div>
     </UiTabsContent>
     <UiTabsContent force-mount value="models" class="catalog models">
+      <MemoryPreferencesSection v-if="canConfigure" :settings="preferences" :busy="changing || busy" :error="preferenceError"
+        @change="configure" @reload="configure()" />
       <MemoryModelSettings ref="modelSettings" :visible="tab === 'models'" :busy="saving || editor !== undefined"
+        :provider-paused="!!preferences && (!preferences.useMemory || preferences.searchMode !== 'configured')"
         :eligible="partial || catalog.some(entry => entry.scopeType !== 'user')"
         @busy="compacting = $event" @refresh="loadMemory()" @navigate="$emit('navigate', $event)" />
     </UiTabsContent>
@@ -363,6 +466,7 @@ h3 { @apply text-ui-section font-semibold; }
 .navigation { justify-content: space-between; flex-wrap: wrap; }
 .catalog { flex: 1; min-height: 0; overflow: auto; }
 .catalog[data-state=inactive] { display: none; }
+.memory-preferences { margin-bottom: 8px; }
 .repair-hint { font-size: 12px; margin: 2px 0 6px; line-height: 1.6; }
 .scroll-area { height: 100%; overflow: auto; padding-bottom: 24px; }
 @media (height > 520px) {

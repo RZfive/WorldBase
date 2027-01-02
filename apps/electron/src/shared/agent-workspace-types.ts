@@ -87,6 +87,7 @@ export interface RoomMemberMessage {
 export interface ChatStreamResult {
   ok: boolean
   roomReplies?: RoomMemberMessage[]
+  terminalEventSent?: boolean
 }
 
 export type RoomReplyStatus = AgentGroupProgressItem['status'] | 'stopped'
@@ -326,6 +327,7 @@ export interface MemoryEntry {
   tags: string[]
   /** Verbatim user evidence, only when captured; not reconstructed from summaries. */
   sourceText?: string
+  sourcePredicate?: string
   sourceConversationId?: string
   sourceSessionId?: string
   sourceMessageIds?: string[]
@@ -343,12 +345,77 @@ export interface MemoryEntry {
   sensitivity?: MemorySensitivity
   /** How many conversations/user confirmations back this entry. */
   evidenceCount?: number
+  revision?: number
   lastConfirmedAt?: string
   /** Expiry for phase-bound preferences; null means durable. */
   expiresAt?: string
 }
 
 export type MemoryEntryStatus = 'active' | 'pending_confirmation' | 'superseded' | 'deleted'
+
+export type ConversationMemoryMode = 'normal' | 'readOnly' | 'off'
+export interface ConversationMemoryReview {
+  useMemory: boolean
+  updateMemory: boolean
+  provided?: Record<'user' | 'agent' | 'project', number> & { inferred?: number }
+  recent: { scopeType?: MemoryInsight['scopeType']; category: MemoryInsight['category']; summary: string; revision: number }[]
+}
+export type MemorySearchMode = 'configured' | 'device' | 'lexical'
+export type MemoryReflection = {
+  id: string
+  project: string
+  owner: string
+  task: string
+  component: string
+  audience?: string
+  axis: 'layout' | 'depth' | 'order' | 'proof' | 'followUp' | 'recovery' | 'tradeoff'
+  choice: { action: string; check?: string }
+  alternative?: { choice: { action: string }; support: number }
+  checkLabel?: string
+  observations: number
+  corrections: number
+  support: number
+  ready: boolean
+}
+export type MemoryPreferences = {
+  useMemory: boolean
+  updateMemory: boolean
+  learnWorkflows: boolean
+  cliHistory: boolean
+  portableStyle: boolean
+  reflections: MemoryReflection[]
+  searchMode: MemorySearchMode
+  device: {
+    phase: 'missing' | 'downloading' | 'verifying' | 'ready' | 'installed' | 'failed'
+    downloadedBytes: number
+    totalBytes: number
+    repository: string
+    revision: string
+    rerankerRepository?: string
+    rerankerRevision?: string
+  }
+}
+export type MemoryPreferencesUpdate = Partial<Omit<MemoryPreferences, 'device' | 'reflections'>> & {
+  dismissReflection?: string
+  clearReflections?: boolean
+  deviceAction?: 'install' | 'cancel' | 'remove'
+}
+export interface MemoryInsight {
+  category: 'communication' | 'interests' | 'defaults' | 'personal' | 'workflow' | 'project' | 'checkpoint' | 'knowledge'
+  scopeType: AgentMemoryScope
+  scopeId: string
+  basis: 'observed' | 'stated' | 'manual'
+  summary: string
+  entryIds: string[]
+  evidenceCount: number
+}
+export type MemoryLibrary = {
+  /** Local display labels, omitted by the harness and never stored with the entry. */
+  folderNames?: Record<string, string>
+  entries: MemoryEntry[]
+  insights: MemoryInsight[]
+  insightsPartial: boolean
+}
 
 export type MemorySensitivity = 'normal' | 'sensitive'
 
@@ -383,6 +450,8 @@ export interface ProviderEmbeddingModel {
 /** Global "which embedding model does memory use right now" selection. */
 export interface MemoryEmbeddingSettings {
   enabled: boolean
+  /** Separate from chat history and from the background indexing worker. */
+  cliQueries?: boolean
   providerId?: string
   modelId?: string
 }

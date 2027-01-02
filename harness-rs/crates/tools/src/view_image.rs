@@ -176,7 +176,8 @@ fn view_conversation_image(
     message_id: i64,
     image_index: usize,
 ) -> Result<Value> {
-    let (_, target) = crate::transcript_tools::resolve_conversation_target(services, requested)?;
+    let (current, target) =
+        crate::transcript_tools::resolve_conversation_target(services, requested)?;
     let conversation_id = target.as_str();
     let messages = match services
         .store
@@ -204,6 +205,17 @@ fn view_conversation_image(
         .ok_or_else(|| {
             anyhow::anyhow!("Message {message_id} was not found in conversation {conversation_id}.")
         })?;
+    if current != target {
+        let view = services.store.cross_chat_view(
+            Some(&current),
+            conversation_id,
+            &[(message_id, &message.content)],
+        )?;
+        anyhow::ensure!(
+            view.visible.contains(&message_id),
+            "Message {message_id} was not found in conversation {conversation_id}."
+        );
+    }
     let images = message
         .parts
         .iter()
@@ -226,6 +238,7 @@ fn view_conversation_image(
         bail!("The image attachment is too large to view.");
     }
     let (mime, bytes) = decode_data_url_image(url)?;
+    services.check_history_result(Some(conversation_id))?;
     Ok(json!({
         "source": "conversation",
         "conversation_id": conversation_id,

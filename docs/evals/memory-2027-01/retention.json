@@ -1,0 +1,168 @@
+{
+  "turns": 4096,
+  "replays": 42,
+  "checkpoints": [
+    {
+      "turn": 1,
+      "pinned": true,
+      "confirmed": 1,
+      "editor_revision": 1,
+      "visible": 4,
+      "entries": 4,
+      "events": 0,
+      "receipts": 4,
+      "answer_links": 0,
+      "max_answers_per_entry": 0,
+      "retired": 0,
+      "fts": 4,
+      "embedding_documents": 4,
+      "jobs": 0,
+      "max_receipts_per_entry": 1,
+      "allocated_pages": 53,
+      "free_pages": 0,
+      "page_bytes": 4096,
+      "unpinned_by_type": {
+        "user_trait": 3
+      }
+    },
+    {
+      "turn": 128,
+      "pinned": true,
+      "confirmed": 128,
+      "editor_revision": 128,
+      "visible": 131,
+      "entries": 131,
+      "events": 0,
+      "receipts": 161,
+      "answer_links": 0,
+      "max_answers_per_entry": 0,
+      "retired": 0,
+      "fts": 131,
+      "embedding_documents": 131,
+      "jobs": 0,
+      "max_receipts_per_entry": 16,
+      "allocated_pages": 101,
+      "free_pages": 0,
+      "page_bytes": 4096,
+      "unpinned_by_type": {
+        "user_trait": 130
+      }
+    },
+    {
+      "turn": 256,
+      "pinned": true,
+      "confirmed": 256,
+      "editor_revision": 256,
+      "visible": 257,
+      "entries": 257,
+      "events": 0,
+      "receipts": 287,
+      "answer_links": 0,
+      "max_answers_per_entry": 0,
+      "retired": 2,
+      "fts": 257,
+      "embedding_documents": 257,
+      "jobs": 0,
+      "max_receipts_per_entry": 16,
+      "allocated_pages": 152,
+      "free_pages": 6,
+      "page_bytes": 4096,
+      "unpinned_by_type": {
+        "user_trait": 256
+      }
+    },
+    {
+      "turn": 512,
+      "pinned": true,
+      "confirmed": 512,
+      "editor_revision": 512,
+      "visible": 257,
+      "entries": 257,
+      "events": 0,
+      "receipts": 287,
+      "answer_links": 0,
+      "max_answers_per_entry": 0,
+      "retired": 258,
+      "fts": 257,
+      "embedding_documents": 257,
+      "jobs": 0,
+      "max_receipts_per_entry": 16,
+      "allocated_pages": 162,
+      "free_pages": 3,
+      "page_bytes": 4096,
+      "unpinned_by_type": {
+        "user_trait": 256
+      }
+    },
+    {
+      "turn": 1024,
+      "pinned": true,
+      "confirmed": 1024,
+      "editor_revision": 1024,
+      "visible": 257,
+      "entries": 257,
+      "events": 0,
+      "receipts": 287,
+      "answer_links": 0,
+      "max_answers_per_entry": 0,
+      "retired": 770,
+      "fts": 257,
+      "embedding_documents": 257,
+      "jobs": 0,
+      "max_receipts_per_entry": 16,
+      "allocated_pages": 175,
+      "free_pages": 5,
+      "page_bytes": 4096,
+      "unpinned_by_type": {
+        "user_trait": 256
+      }
+    },
+    {
+      "turn": 2048,
+      "pinned": true,
+      "confirmed": 2048,
+      "editor_revision": 2048,
+      "visible": 257,
+      "entries": 257,
+      "events": 0,
+      "receipts": 287,
+      "answer_links": 0,
+      "max_answers_per_entry": 0,
+      "retired": 1024,
+      "fts": 257,
+      "embedding_documents": 257,
+      "jobs": 0,
+      "max_receipts_per_entry": 16,
+      "allocated_pages": 189,
+      "free_pages": 10,
+      "page_bytes": 4096,
+      "unpinned_by_type": {
+        "user_trait": 256
+      }
+    },
+    {
+      "turn": 4096,
+      "pinned": true,
+      "confirmed": 4096,
+      "editor_revision": 4096,
+      "visible": 257,
+      "entries": 257,
+      "events": 0,
+      "receipts": 287,
+      "answer_links": 0,
+      "max_answers_per_entry": 0,
+      "retired": 1024,
+      "fts": 257,
+      "embedding_documents": 257,
+      "jobs": 0,
+      "max_receipts_per_entry": 16,
+      "allocated_pages": 190,
+      "free_pages": 19,
+      "page_bytes": 4096,
+      "unpinned_by_type": {
+        "user_trait": 256
+      }
+    }
+  ],
+  "reopened": true
+}

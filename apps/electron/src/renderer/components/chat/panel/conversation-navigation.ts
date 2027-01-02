@@ -424,13 +424,13 @@ export function createChatConversationNavigation (options: ChatConversationNavig
 
   // A blank composer has no sidebar destination to return to yet. Create its
   // empty history entry before switching, keeping unsent text and files local.
-  async function preserveNotificationDraft (): Promise<boolean> {
+  async function preserveNotificationDraft (reserveEmpty = false): Promise<boolean> {
     if (longTermGoalWorkspaceActive?.value) return true
     if (currentConversationId.value) {
       await getPendingConversationSave(currentConversationId.value)
       return true
     }
-    if (!inputText.value && !pendingImages.value.length && !pendingFiles.value.length) return true
+    if (!reserveEmpty && !inputText.value && !pendingImages.value.length && !pendingFiles.value.length) return true
     const id = generateId()
     const version = navigationVersion.value
     currentConversationId.value = id

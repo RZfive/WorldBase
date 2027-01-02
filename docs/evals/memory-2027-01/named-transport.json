@@ -1,0 +1,48 @@
+{
+  "model_calls": 0,
+  "protocol": "eb6f55ec3bbe27a9b5c7f0759ce6ef4ca0cbe7e7a61e71dc94f5ceea0037fd6c",
+  "contacts": "3850989047a4c1eebe7e6cb82ca34c3a061de19ecda1689bbf20a26b6d5e1f85",
+  "frames": "2a1132e38bd97928d5e909eba8005ce978331f251dd82aec2066f970610f5b04",
+  "script": "648e6462ca4bb52bdce5957fd809cc21bbbe075b59e60e80fd483d55af11b986",
+  "build_sha256": "36b794fd15b2a4201d0ee439b1e12c3009d0cf292150b594b6bc48cc29521bdc",
+  "rows": [
+    {
+      "client": "desktop",
+      "case": "mail_pair",
+      "first_aliases": 2,
+      "queries": 0
+    },
+    {
+      "client": "desktop",
+      "case": "phone_pair",
+      "first_aliases": 2,
+      "queries": 0
+    },
+    {
+      "client": "desktop",
+      "case": "mixed",
+      "first_aliases": 2,
+      "queries": 0
+    },
+    {
+      "client": "cli",
+      "case": "mail_pair",
+      "first_aliases": 2,
+      "queries": 0
+    },
+    {
+      "client": "cli",
+      "case": "phone_pair",
+      "first_aliases": 2,
+      "queries": 0
+    },
+    {
+      "client": "cli",
+      "case": "mixed",
+      "first_aliases": 2,
+      "queries": 0
+    }
+  ],
+  "queries": 0,
+  "candidates": 12
+}

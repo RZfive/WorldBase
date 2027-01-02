@@ -1,0 +1,155 @@
+{
+  "07ac1cbd9ceba699b6bbace68f5430e1e5c71b21.parquet": {
+    "sha256": "efc3fdc1c0f5c3a459f9f59e931e894bc68c7ec29049706390e5e444ea44acc6",
+    "bytes": 67338151,
+    "source": "thomasmustier/pi-mono-sessions/resolve/07ac1cbd9ceba699b6bbace68f5430e1e5c71b21/default/train/0000.parquet"
+  },
+  "259d6f3f0e44716bc17a075cdcc5426c4625e8ec.parquet": {
+    "sha256": "1282c1fa56dc4b72c7bea0025afde7191ff7890c1387360cc693aa78e0616691",
+    "bytes": 11798016,
+    "source": "thomasmustier/pi-session-hud-sessions/resolve/259d6f3f0e44716bc17a075cdcc5426c4625e8ec/default/train/0000.parquet"
+  },
+  "33d6c3d86ba00db729bed44790cf172990f55cf4.parquet": {
+    "sha256": "b947d69fae6b41a6b6c27664c832dfec260a0a6a2b08524cccfeea85fe341ab0",
+    "bytes": 2636858,
+    "source": "thomasmustier/pi-computer-use-sessions/resolve/33d6c3d86ba00db729bed44790cf172990f55cf4/default/train/0000.parquet"
+  },
+  "704b0042a7ae37f40157b02c87fbde29013d8e2b.parquet": {
+    "sha256": "2ead7e0e850b50cbf5d2d4b0f663184256689e702cb31cf97d07eb577cc0d09c",
+    "bytes": 1330904,
+    "source": "thomasmustier/heypocket-reader-sessions/resolve/704b0042a7ae37f40157b02c87fbde29013d8e2b/default/train/0000.parquet"
+  },
+  "9793a78ee775a782b1377591a18ee5c4ccd40e2b.parquet": {
+    "sha256": "466048be7666a170b9a8880c3e49bfe4d51a404e67647e69c007693a995b03d0",
+    "bytes": 3785635,
+    "source": "thomasmustier/codex-computer-use-mcp-sessions/resolve/9793a78ee775a782b1377591a18ee5c4ccd40e2b/default/train/0000.parquet"
+  },
+  "9f5d7a7b82fe136e26829e9f2da51a9f7d85198a.parquet": {
+    "sha256": "74bca80ceb9b2eac0180895f990904d4a806d321f3d2a449c4f0142ce4da4882",
+    "bytes": 13490845,
+    "source": "thomasmustier/clean-slides-sessions/resolve/9f5d7a7b82fe136e26829e9f2da51a9f7d85198a/default/train/0000.parquet"
+  },
+  "a546e4ad20b5d8c213dfdbbf89a0aa8e5b2a9b2e.parquet": {
+    "sha256": "b542d00c9210444ef1089d521c97ff4fb5bec672f73a9d5fe350b5cc4a85f4f3",
+    "bytes": 5138698,
+    "source": "thomasmustier/superhuman-mail-sessions/resolve/a546e4ad20b5d8c213dfdbbf89a0aa8e5b2a9b2e/default/train/0000.parquet"
+  },
+  "a7d4d8638ce0270809e4e2420afd1f59ec1a9204.parquet": {
+    "sha256": "6c7a5a1e535c1dcd5a5bb7d3ea0af592606e7b15d1ee5a69ee1a60851cc117aa",
+    "bytes": 93835254,
+    "source": "woxQAQ/pi-web/resolve/a7d4d8638ce0270809e4e2420afd1f59ec1a9204/default/train/0000.parquet"
+  },
+  "afea4fb7b7d50454a906ea3d435f42f5a003b541.parquet": {
+    "sha256": "1f5eb4a1127c8a2f2b2ccbad29919a3456504b87d54d8c72555f6c732b5da0fe",
+    "bytes": 156972302,
+    "source": "thomasmustier/pine-of-glass-sessions/resolve/afea4fb7b7d50454a906ea3d435f42f5a003b541/default/train/0000.parquet"
+  },
+  "b0cc605dd56430110715188f2bb296cd5e717dfa.parquet": {
+    "sha256": "77eef05b6036f1c018b78f939be1f50ea86cd940c18770a9a52721c6798c5c92",
+    "bytes": 4366065,
+    "source": "thomasmustier/pi-nes-sessions/resolve/b0cc605dd56430110715188f2bb296cd5e717dfa/default/train/0000.parquet"
+  },
+  "b392441b2760b698104a3b2bbb39e51a5a49c88a.parquet": {
+    "sha256": "73490dcee82d114d1e50fc7689edb6bad47680343ac592fdf13acc93584efc75",
+    "bytes": 46344821,
+    "source": "thomasmustier/pinet-sessions/resolve/b392441b2760b698104a3b2bbb39e51a5a49c88a/default/train/0000.parquet"
+  },
+  "b4d6c67f3bcd20d5b53618f280921e5965f1dc63.parquet": {
+    "sha256": "260191f609c10013e2c9095820d7f5b003e41bf49b6fd4337138eb1e380c93e6",
+    "bytes": 4301948,
+    "source": "thomasmustier/economist-tui-sessions/resolve/b4d6c67f3bcd20d5b53618f280921e5965f1dc63/default/train/0000.parquet"
+  },
+  "b94263abdc40c1f4a10cacb6f63382927089dca7.parquet": {
+    "sha256": "27334d99aebc946e8c40bbef007fede080d22f02bbadb3a7496326f699ca04e4",
+    "bytes": 6913655,
+    "source": "thomasmustier/pi-queue-steer-sessions/resolve/b94263abdc40c1f4a10cacb6f63382927089dca7/default/train/0000.parquet"
+  },
+  "c84796349656a9bfefb717d2dae78b59551e4fb2.parquet": {
+    "sha256": "d935692a1cb25768c8806ee59f64fd1b6c5f999bad6aef9f5756e3c907f02aa4",
+    "bytes": 62715900,
+    "source": "thomasmustier/pi-extensions-sessions/resolve/c84796349656a9bfefb717d2dae78b59551e4fb2/default/train/0000.parquet"
+  },
+  "e837f989cf1cf7e4457c44b4fe62daa71ef758e8.parquet": {
+    "sha256": "022e6c4ac5e27011a696ef530445c61c28718a409c7bf26db89621ad55874b50",
+    "bytes": 681869,
+    "source": "thomasmustier/pi-symphony-sessions/resolve/e837f989cf1cf7e4457c44b4fe62daa71ef758e8/default/train/0000.parquet"
+  },
+  "f0bd1b992289482a333a7d40ffcb2c175578f583.parquet": {
+    "sha256": "7ac338012c15708a929c9c1e65a25cfa70778c1b7e4e49da0b082ff32e2dcfa9",
+    "bytes": 381796818,
+    "source": "thomasmustier/pi-for-excel-sessions/resolve/f0bd1b992289482a333a7d40ffcb2c175578f583/default/train/0000.parquet"
+  },
+  "fc141f1d0eec1c1cadce082ca85217d878f683d3.parquet": {
+    "sha256": "eccf126a7ba4acd612e65956aa2f578738d530539194b9e8a40f1d7138503d24",
+    "bytes": 64059,
+    "source": "thomasmustier/pi-auto-compact-sessions/resolve/fc141f1d0eec1c1cadce082ca85217d878f683d3/default/train/0000.parquet"
+  },
+  "funes-memory/questions.jsonl": {
+    "sha256": "d9e26fac2d93baafdbc4549d826dacc6b0c8d5dfcd9171f8d23fd6d66ed3901a",
+    "bytes": 161365
+  },
+  "funes-memory/sessions.jsonl": {
+    "sha256": "b7bd3a719929f1a75cbf1029961879f9a627cd1d338604107572f36636d57db7",
+    "bytes": 20277
+  },
+  "funes-memory/traces.parquet": {
+    "sha256": "c5cebd1956f0cdc98c388fa0380fec6821b3b864439c0c829e8c57757134ec1d",
+    "bytes": 28747242
+  },
+  "score.py": {
+    "sha256": "9077ffcbf2fab40915810cfade96a71cc334438923b411e2c69b53c954740092",
+    "bytes": 6443
+  },
+  "sharegpt/questions-en.jsonl": {
+    "sha256": "1885377ab219abcd808f9a275a3d79c5dab2ac2c550fb56a02c5c64c0bcd11b7",
+    "bytes": 51507
+  },
+  "sharegpt/questions-zh.jsonl": {
+    "sha256": "5c05c894efdc04d9e342be115b21adbe3df392fe7c20c36919bbd2ce91be06e3",
+    "bytes": 73093
+  },
+  "sharegpt/sessions-en.jsonl": {
+    "sha256": "11285b95622502382690e639b0818b3f51ffb742656f1418067d001b63435fab",
+    "bytes": 234000
+  },
+  "sharegpt/sessions-zh.jsonl": {
+    "sha256": "3af71d571ee7083ad4cebd84f0fb45729e0051cb09dc20f3bc3c4fd222993156",
+    "bytes": 234000
+  },
+  "sharegpt/traces-en.parquet": {
+    "sha256": "412f788555e1fbf4c205d19760f9309d01b11af675efcfce742ea690e7f8e50c",
+    "bytes": 3656897
+  },
+  "sharegpt/traces-zh.parquet": {
+    "sha256": "bd137722413c564050e2659f2a9422eeae0707554e75bf9744a18c661e71903d",
+    "bytes": 4153727
+  },
+  "swe-chat/questions-pt.jsonl": {
+    "sha256": "6eb558e44e2b2df707a026d8d56e78cb7248c1011572d727bfd33c84d57eabd8",
+    "bytes": 32521
+  },
+  "swe-chat/questions-zh.jsonl": {
+    "sha256": "e8cf1992f589d5d08b90b6f8a7996fac2fc39b614ee7dd4ed7c825f7ce185c89",
+    "bytes": 79948
+  },
+  "swe-chat/sessions-pt.jsonl": {
+    "sha256": "8341251befa5ab661c2972dcc47be44cab61c89a504ed3d247d29094a09ed8e7",
+    "bytes": 21879
+  },
+  "swe-chat/sessions-zh.jsonl": {
+    "sha256": "7b9677ea9eeac4ab967ce29094fb232a2687df0f08d6b9be69fd8b4a16a5286f",
+    "bytes": 93373
+  },
+  "swe-chat/traces.parquet": {
+    "sha256": "f122e88b4f72ea3743c02c66b4ca5cee3c359d45b8f6461ca8fd4af4abf35668",
+    "bytes": 85262235
+  },
+  "thomasmustier-pi-sessions/questions.jsonl": {
+    "sha256": "a0ec0f21dc01e9bd23d631823575898f7dfc5fa0b6f6ee0dc15b9f11a0e38029",
+    "bytes": 65627
+  },
+  "thomasmustier-pi-sessions/sessions.jsonl": {
+    "sha256": "563f3f1a7f7992bb9b2872bc54e43b231b93759c98453663a3c9bccd81e59c8e",
+    "bytes": 139322
+  }
+}

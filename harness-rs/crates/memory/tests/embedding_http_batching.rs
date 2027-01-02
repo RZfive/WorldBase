@@ -631,3 +631,305 @@ async fn echoed_provider_input_is_never_in_diagnostics_or_durable_job_errors() {
         assert!(!diagnostic.contains("contact-0"));
     }
 }
+
+#[tokio::test]
+async fn shared_queries_are_conversation_bound_and_never_start_document_work() {
+    use worldbase_memory::{QuerySource::*, QueryVector::*};
+    use worldbase_protocol::types::MemoryMode;
+    let fixture = QueueFixture::new(2);
+    let store = &fixture.store;
+    let server = Server::start(success).await;
+    let config = fixture.register(&server).await;
+    let chat = store.create_conversation("first", None).unwrap();
+    let here = Some(chat.id.as_str());
+    let terminal = MemoryEmbeddingQueue::new(store.clone());
+    let permit = terminal
+        .allow_query_for_turn(&chat.id, config.clone(), |_, _| true)
+        .unwrap();
+    assert!(terminal
+        .allow_query_for_turn("second", config.clone(), |_, _| true)
+        .is_err());
+    assert!(matches!(
+        terminal.query_vector(here, Tool, "handover").await.unwrap(),
+        IndexNotReady
+    ));
+    assert!(terminal.config().await.is_none());
+    assert_eq!(terminal.drain_once().await, 0);
+    assert!(server.sizes().is_empty());
+    assert_eq!(fixture.queue.drain_once().await, 2);
+    let generation = store.active_embedding_generation().unwrap().unwrap();
+    for (id, q) in [
+        (None, "handover"),
+        (Some("other"), "handover"),
+        (here, "test1@example.com"),
+        (here, "[WB_email_defunct_1]"),
+        (here, "[REDACTED_email]"),
+        (here, " "),
+    ] {
+        assert!(
+            matches!(terminal.query_vector(id, Tool, q).await.unwrap(), Disabled),
+            "{q}"
+        );
+    }
+    assert!(matches!(
+        fixture
+            .queue
+            .query_vector(here, Prompt(None), "handover")
+            .await
+            .unwrap(),
+        Disabled
+    ));
+    let changed = MemoryEmbeddingRuntimeConfig {
+        model_id: "other".to_string(),
+        ..config.clone()
+    };
+    assert!(matches!(
+        fixture
+            .queue
+            .query_vector(here, Prompt(Some(&changed)), "handover")
+            .await
+            .unwrap(),
+        Disabled
+    ));
+    assert_eq!(server.sizes(), vec![2]);
+    for origin in [Tool, Prompt(None)] {
+        assert!(
+            matches!(terminal.query_vector(here,origin,"handover").await.unwrap(),
+             Ready{generation_id,vector} if generation_id==generation.id && vector==[8.,1.])
+        );
+    }
+    store
+        .conversation_memory(&chat.id, Some(MemoryMode::Off))
+        .unwrap();
+    assert!(matches!(
+        terminal.query_vector(here, Tool, "handover").await.unwrap(),
+        Disabled
+    ));
+    store
+        .conversation_memory(&chat.id, Some(MemoryMode::ReadOnly))
+        .unwrap();
+    assert!(matches!(
+        terminal.query_vector(here, Tool, "handover").await.unwrap(),
+        Ready { .. }
+    ));
+    drop(permit);
+    assert!(matches!(
+        terminal.query_vector(here, Tool, "handover").await.unwrap(),
+        Disabled
+    ));
+    let _bad = terminal
+        .allow_query_for_turn(&chat.id, changed, |_, _| true)
+        .unwrap();
+    assert!(matches!(
+        terminal.query_vector(here, Tool, "handover").await.unwrap(),
+        IndexNotReady
+    ));
+    assert_eq!(server.sizes(), vec![2, 1, 1, 1]);
+}
+
+#[tokio::test]
+async fn a_terminal_grant_withdrawn_in_flight_yields_no_vector_and_no_further_requests() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use worldbase_memory::{QuerySource::*, QueryVector::*};
+    let allowed = Arc::new(AtomicBool::new(true));
+    let revoke = Arc::clone(&allowed);
+    let server = Server::start(move |payload| {
+        if payload["input"][0] == "stop now" {
+            revoke.store(false, Ordering::SeqCst);
+        }
+        success(payload)
+    })
+    .await;
+    let fixture = QueueFixture::new(1);
+    let config = fixture.register(&server).await;
+    assert_eq!(fixture.queue.drain_once().await, 1);
+    let chat = fixture
+        .store
+        .create_conversation("revocation", None)
+        .unwrap();
+    let terminal = MemoryEmbeddingQueue::new(fixture.store.clone());
+    let _permit = terminal
+        .allow_query_for_turn(&chat.id, config, move |_, _| allowed.load(Ordering::SeqCst))
+        .unwrap();
+    let id = Some(chat.id.as_str());
+    assert!(matches!(
+        terminal
+            .query_vector(id, Prompt(None), "stop now")
+            .await
+            .unwrap(),
+        IndexNotReady
+    ));
+    assert!(matches!(
+        terminal.query_vector(id, Tool, "follow-up").await.unwrap(),
+        Disabled
+    ));
+    assert_eq!(server.sizes(), vec![1, 1]);
+}
+
+#[tokio::test]
+async fn automatic_vector_recall_skips_contact_ties_without_hiding_ordinary_facts() {
+    let fixture = QueueFixture::new(4);
+    let server = Server::start(|payload| {
+        let mut result = success(payload);
+        for item in result.1["data"].as_array_mut().unwrap() {
+            let i = item["index"].as_u64().unwrap() as usize;
+            let text = payload["input"][i].as_str().unwrap();
+            item["embedding"] = if text.contains("松屿") {
+                json!([0.9, 0.2])
+            } else {
+                json!([1.0, 0.0])
+            };
+        }
+        result
+    })
+    .await;
+    let store = &fixture.store;
+    store.save_workspace_memory(&serde_json::from_value(json!({
+        "id": "transit", "scopeType": "project", "scopeId": "local", "memoryType": "knowledge",
+        "title": "通行证", "summary": "轨道通行证上标有松屿"
+    })).unwrap()).unwrap();
+    fixture.register(&server).await;
+    assert_eq!(fixture.queue.drain_once().await, 5);
+    let generation = store.active_embedding_generation().unwrap().unwrap();
+    let scopes = ["user:local-user".into(), "project:local".into()];
+    let vector = [1.0, 0.0];
+    let nearest = store
+        .recall_semantic_entries_with_vector(&generation.id, &vector, &scopes, 1)
+        .unwrap();
+    assert_eq!(nearest.len(), 1);
+    assert!(nearest[0].id.starts_with("fact-"));
+    let selected = store
+        .recall_prompt_entries_with_vector(&generation.id, &vector, &scopes, 1)
+        .unwrap();
+    assert_eq!(selected.len(), 1);
+    assert_eq!(selected[0].id, "transit");
+    assert!(store
+        .recall_prompt_entries_with_vector(&generation.id, &vector, &scopes[..1], 1)
+        .unwrap()
+        .is_empty());
+    assert!(store
+        .recall_prompt_entries_with_vector(&generation.id, &vector, &scopes, 0)
+        .unwrap()
+        .is_empty());
+}
+
+#[tokio::test]
+async fn identical_masked_vectors_do_not_confuse_exact_contact_queries() {
+    let fixture = QueueFixture::new(0);
+    let server = Server::start(success).await;
+    let store = &fixture.store;
+    store
+        .set_setting(worldbase_privacy::SETTING, &json!(false))
+        .unwrap();
+    for (id, scope, alias) in [
+        ("ops", "team:local", "ops"),
+        ("qa", "team:local", "qa"),
+        ("other", "team:other", "qa"),
+    ] {
+        store
+            .save_workspace_memory(
+                &serde_json::from_value(json!({
+                    "id": id, "scopeType": "project", "scopeId": scope, "memoryType":"knowledge",
+                    "title": "值班交接", "summary": format!("值班工程师 dawn+{alias}@example.com")
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+    }
+    let config = fixture.register(&server).await;
+    assert_eq!(fixture.queue.drain_once().await, 3);
+    let generation = store.active_embedding_generation().unwrap().unwrap();
+    let provider = fixture.queue.provider_for(&config);
+    let scopes = ["project:team:local".to_owned()];
+    let requests = server.requests.lock().unwrap().clone();
+    let documents: Vec<_> = requests
+        .iter()
+        .flat_map(|r| r["input"].as_array().unwrap())
+        .collect();
+    assert_eq!(documents.len(), 3);
+    assert!(
+        documents.iter().all(|&t| t == documents[0]),
+        "{documents:?}"
+    );
+    assert!(!documents[0].to_string().contains('@'));
+    // The HTTP fixture deliberately maps identical strings to identical
+    // vectors. Both local rows really made it into the active index.
+    let all = store
+        .recall_semantic_entries_with_vector(&generation.id, &[1.0, 1.0], &scopes, 8)
+        .unwrap();
+    assert_eq!(all.len(), 2);
+    assert!(all.iter().all(|e| e.scope_id == "team:local"));
+    let vector = [documents[0].as_str().unwrap().len() as f32, 1.0];
+    assert!(
+        store
+            .recall_prompt_entries_with_vector(&generation.id, &vector, &scopes, 8)
+            .unwrap()
+            .is_empty(),
+        "an identical redacted embedding alone cannot identify a contact"
+    );
+    for (query, expected) in [
+        ("dawn+qa@EXAMPLE.COM", Some("qa")),
+        ("谁值班 dawn+ops@example.com", Some("ops")),
+        ("dawn@example.com", None),
+        ("Dawn+qa@example.com", None),
+        ("[REDACTED_email]", None),
+        ("[WB_email_defunct_3]", None),
+    ] {
+        let rows = store
+            .recall_semantic_entries(provider.as_ref(), &generation.id, query, &scopes, 1)
+            .await
+            .unwrap();
+        assert_eq!(
+            server.sizes(),
+            [3],
+            "a local contact query reached the embedding provider"
+        );
+        assert_eq!(
+            rows.iter()
+                .map(|entry| entry.id.as_str())
+                .collect::<Vec<_>>(),
+            expected.into_iter().collect::<Vec<_>>()
+        );
+    }
+    store.delete_workspace_memory("qa").unwrap();
+    assert!(store
+        .recall_semantic_entries(
+            provider.as_ref(),
+            &generation.id,
+            "dawn+qa@example.com",
+            &scopes,
+            1
+        )
+        .await
+        .unwrap()
+        .is_empty());
+    assert_eq!(server.sizes(), [3]);
+    assert!(store
+        .recall_semantic_entries(
+            provider.as_ref(),
+            &generation.id,
+            "dawn+ops@example.com",
+            &["project:team:local ".into()],
+            1
+        )
+        .await
+        .unwrap()
+        .is_empty());
+    assert_eq!(server.sizes(), [3]);
+    // Ordinary (non-contact) retrieval still reaches the active index.
+    let found = store
+        .recall_semantic_entries(
+            provider.as_ref(),
+            &generation.id,
+            "查一下值班工程师",
+            &scopes,
+            4,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        found.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
+        ["ops"]
+    );
+    assert_eq!(server.sizes(), [3, 1]);
+}

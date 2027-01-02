@@ -1,7 +1,7 @@
 //! Bounded consolidation in the same transaction as the durable record,
 //! FTS projection and embedding outbox. Only observations can age out.
 //! Explicit edits, tool saves, pins and unrecognized old rows are protected.
-use super::{embedding_store, ingest, vector, Store};
+use super::{consolidation, embedding_store, ingest, vector, workflow, Store};
 use anyhow::{ensure, Result};
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use std::collections::HashSet;
@@ -23,7 +23,10 @@ enum Source {
 
 // Store the key separately so it never pollutes retrieval terms or the model.
 // Only a narrowly recognized fact can replace a previous value for that key.
-fn fact_key(entry: &Entry) -> Option<String> {
+pub(super) fn fact_key(entry: &Entry) -> Option<String> {
+    if let Some(key) = ingest::rules::slot(entry).or_else(|| workflow::slot(entry)) {
+        return Some(key);
+    }
     match entry.memory_type.as_str() {
         "agent_skill" => Some("agent:skills".into()),
         "knowledge" if entry.scope_type == "project" => {
@@ -35,6 +38,7 @@ fn fact_key(entry: &Entry) -> Option<String> {
         }
         _ => None,
     }
+    .or_else(|| consolidation::literal_key(entry))
 }
 
 /// Recognize only unedited rows matching the old writer's exact id, shape
@@ -119,17 +123,23 @@ fn ensure_room(
     }
     // Never make a write in one scope (or a noisy tool trace) evict another
     // scope's facts. Prefer stale, weak, unused observations of the same kind.
+    // A compatibility host may still report tool names without proof of
+    // success. These rows must never displace a verified or stated workflow.
+    let trace_only = entry.memory_type == "step" && entry.tags.iter().any(|s| s == "tools");
     let victim: Option<String> = if auto {
         tx.query_row(
             "SELECT id FROM memory_entries WHERE scope_type=?1 AND scope_id=?2 AND memory_type=?3
                 AND origin='automatic' AND pinned=0
                 AND COALESCE(fact_key,'') NOT LIKE 'communication:%'
+                AND (?4=0 OR instr(tags_json,'\"tools\"')>0)
              ORDER BY (status='active' AND (expires_at IS NULL OR julianday(expires_at)>julianday('now'))),
+                CASE WHEN memory_type='step' AND instr(tags_json,'\"tools\"')>0 THEN 0
+                     WHEN instr(tags_json,'\"standing-rule\"')>0 THEN 2 ELSE 1 END,
                 MIN(5, evidence_count) + importance + confidence
                 - MIN(10, MAX(0, (julianday('now') - julianday(updated_at))/30.0))
                 + CASE WHEN julianday(last_used_at) > julianday('now','-7 days') THEN 0.5 ELSE 0 END,
                 updated_at, rowid LIMIT 1",
-            params![entry.scope_type, entry.scope_id, entry.memory_type], |row| row.get(0)
+            params![entry.scope_type, entry.scope_id, entry.memory_type, trace_only], |row| row.get(0)
         ).optional()?
     } else {
         None
@@ -190,12 +200,20 @@ impl Store {
 
     /// Check scope, state, exact value, pin and source evidence under the
     /// same writer lock as removal. A racing edit can never be revoked.
-    pub(super) fn revoke_communication_preference(&self, user_id: &str, fact: &str) -> Result<()> {
-        if !ingest::resident_preference(fact) {
-            return Ok(());
+    pub(super) fn revoke_preference(
+        &self,
+        user_id: &str,
+        fact: &str,
+        run: Option<&str>,
+    ) -> Result<bool> {
+        if ingest::preference_key(fact).is_none() {
+            return Ok(false);
         }
         let mut conn = self.memory_conn.lock().unwrap();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if !consolidation::first_revocation(&tx, "user", user_id, &format!("revoke:{fact}"), run)? {
+            return Ok(false);
+        }
         let rows = {
             let mut stmt = tx.prepare(
                 "SELECT * FROM memory_entries WHERE scope_type='user' AND scope_id=?1
@@ -213,20 +231,24 @@ impl Store {
         };
         let mut removed = Vec::new();
         for entry in rows.into_iter().filter(ingest::can_revoke) {
+            let links = super::history_consent::sources(&tx, &entry.id)?;
             if Self::remove_memory_in_tx(&tx, &entry.id)? {
-                removed.push(entry.id);
+                removed.push((entry, links));
             }
         }
         tx.commit()?;
         drop(conn);
-        for id in removed {
+        let changed = !removed.is_empty();
+        let withheld = self.withhold_revoked_sources(&removed);
+        for (entry, _) in removed {
+            let id = entry.id;
             self.record_memory_event("revoke", Some(&id), "{}");
             self.delete_document_vectors(&embedding_store::document_id_for(
                 embedding_store::EMBEDDING_SOURCE_MEMORY,
                 &id,
             ));
         }
-        Ok(())
+        withheld.map(|_| changed)
     }
 
     pub(super) fn save_observations(&self, candidates: Vec<Entry>) -> Result<Vec<Entry>> {
@@ -250,6 +272,7 @@ impl Store {
         for e in observations.into_iter().rev() {
             match self.persist_memory(&e, Source::Automatic, None) {
                 Ok(e) => saved.push(e),
+                Err(err) if err.is::<consolidation::Retired>() => continue,
                 Err(err) if err.to_string() == "memory capacity reached" => continue,
                 Err(err) => return Err(err),
             }
@@ -265,7 +288,12 @@ impl Store {
     ) -> Result<Entry> {
         let mut e = Self::normalize_workspace_memory(input.clone());
         let automatic = source == Source::Automatic;
-        let key = if source == Source::Manual && e.scope_type == "user" {
+        let link = if automatic {
+            self.request_link(&e)?
+        } else {
+            None
+        };
+        let mut key = if source == Source::Manual && e.scope_type == "user" {
             ingest::manual_preference(&e.summary)
                 .and_then(|fact| ingest::preference_key(&fact))
                 .or_else(|| fact_key(&e))
@@ -274,15 +302,26 @@ impl Store {
         };
         let mut conn = self.memory_conn.lock().unwrap();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if automatic && consolidation::retired(&tx, &e, key.as_deref())? {
+            return Err(consolidation::Retired.into());
+        }
         let previous = if automatic || source == Source::Tool {
             // IDs and lifecycle fields can't be selected by the model. Use an
             // exact literal for ordinary knowledge, never a fuzzy replacement.
+            // Identical verification steps are common across unrelated tasks.
+            // Never use that text to join two known, distinct fact keys.
             e.id = format!("mem_{}", uuid::Uuid::new_v4().simple());
             let mut stmt = tx.prepare(
                 "SELECT * FROM memory_entries WHERE scope_type=?1 AND scope_id=?2
-                 AND status='active' AND (expires_at IS NULL OR julianday(expires_at)>julianday('now'))
-                 AND ((fact_key=?3 AND (memory_type=?4 OR scope_type='user'))
-                   OR (summary=?5 AND (memory_type=?4 OR scope_type='user')))
+                 AND (status='active' OR (status='pending_confirmation' AND origin='automatic'
+                       AND pinned=0 AND memory_type='step' AND fact_key=?3 AND instr(tags_json,'\"observed\"')>0))
+                 AND (expires_at IS NULL OR julianday(expires_at)>julianday('now')
+                     OR (pinned=0 AND origin='automatic' AND fact_key=?3 AND
+                         (fact_key='project:checkpoint' OR (memory_type='step' AND instr(tags_json,'\"observed\"')>0))))
+                 AND ((fact_key=?3 AND (memory_type=?4 OR scope_type='user'
+                         OR ?3 LIKE 'procedure:%' OR ?3 LIKE 'default:%'))
+                   OR (summary=?5 AND (memory_type=?4 OR scope_type='user')
+                        AND (fact_key IS NULL OR ?3 IS NULL)))
                  ORDER BY pinned DESC, (origin='manual') DESC, updated_at DESC, rowid DESC LIMIT 32")?;
             let rows = stmt.query_map(
                 params![e.scope_type, e.scope_id, key, e.memory_type, e.summary],
@@ -291,7 +330,7 @@ impl Store {
             let mut eligible = None;
             for row in rows {
                 let row = row?;
-                if ingest::for_recall(row.clone()).is_some() {
+                if ingest::validated(row.clone()).is_some() {
                     eligible = Some(row);
                     break;
                 }
@@ -305,6 +344,14 @@ impl Store {
             )
             .optional()?
         };
+        if automatic && e.tags.iter().any(|tag| tag == ingest::rules::amend::TAG) {
+            // The SQLite write lock covers both resolving the reference
+            // and replacing the row. A missing or ambiguous target is a
+            // skipped observation, never a new standalone instruction.
+            e.summary = ingest::rules::amend::from_entry(&e)
+                .and_then(|change| change.apply(previous.as_ref()?))
+                .ok_or(consolidation::Retired)?;
+        }
         if let Some(expected) = expected {
             ensure!(
                 previous
@@ -316,6 +363,7 @@ impl Store {
         e.lifecycle = MemoryLifecycle {
             status: "active".into(),
             evidence_count: 1,
+            revision: 1,
             ..Default::default()
         };
         let mut victim = None;
@@ -335,7 +383,38 @@ impl Store {
                 |r| r.get(0),
             )?;
             let moved = old.scope_type != e.scope_type || old.scope_id != e.scope_id;
-            let changed = moved || e.summary != old.summary || e.memory_type != old.memory_type;
+            let expired = old
+                .lifecycle
+                .expires_at
+                .as_ref()
+                .is_some_and(|v| v <= &e.updated_at);
+            if automatic && workflow::observed(&e) {
+                // An observed check cannot replace a stated procedure or a pin.
+                if old.pinned || old.lifecycle.origin != "automatic" || !workflow::observed(&old) {
+                    return Ok(old);
+                }
+            }
+            let same_statement = automatic
+                && key.as_deref().is_some_and(|k| k.starts_with("literal:"))
+                && key == consolidation::literal_key(&old);
+            // Generalization can shorten a procedure. A pin freezes the
+            // exact statement even if the new sequence has the same checks.
+            let continued = automatic
+                && old.lifecycle.status == "active"
+                && !expired
+                && !old.pinned
+                && (workflow::generalize(&old, &mut e) || ingest::rules::same_sequence(&old, &e));
+            let mut promoted = false;
+            // An unresolved alternative is not a vote for the last published
+            // sequence. Even returning to the old sequence needs two fresh runs.
+            let disputed =
+                old.lifecycle.status == "pending_confirmation" && workflow::observed(&old);
+            let changed = disputed
+                || moved
+                || expired
+                || (!same_statement && !continued && e.summary != old.summary)
+                || e.memory_type != old.memory_type
+                || workflow::observed(&old) != workflow::observed(&e);
             if automatic {
                 // Do not let a new observation overwrite a user edit or a pin.
                 if old.lifecycle.origin == "manual"
@@ -344,27 +423,88 @@ impl Store {
                 {
                     return Ok(old);
                 }
+                // Reusing the same configured skill set is not independent
+                // user evidence. Leave its timestamp and count unchanged.
                 if !changed
-                    && e.source_session_id.is_some()
-                    && old.source_session_id == e.source_session_id
+                    && e.memory_type == "agent_skill"
+                    && e.title == old.title
+                    && e.tags.iter().any(|t| t == "profile")
                 {
+                    return Ok(old);
+                }
+                if consolidation::seen(&tx, &old, &e)? {
                     return Ok(old);
                 }
                 e.pinned = old.pinned;
                 e.id = old.id.clone();
+                if changed
+                    && !expired
+                    && (disputed || old.lifecycle.evidence_count >= 2)
+                    && workflow::observed(&e)
+                    && workflow::observed(&old)
+                {
+                    if !workflow::promote_or_stage(&tx, &mut e)? {
+                        workflow::suspend(&tx, &old.id)?;
+                        consolidation::remember_run(&tx, &e)?;
+                        tx.commit()?;
+                        let mut saved = old;
+                        saved.lifecycle.status = "pending_confirmation".into();
+                        return Ok(saved);
+                    }
+                    promoted = true;
+                }
+            }
+            if old.memory_type == "step" {
+                tx.execute(
+                    "DELETE FROM memory_workflow_candidates WHERE entry_id=?1",
+                    [&old.id],
+                )?;
+            }
+            if source == Source::Manual
+                && !moved
+                && e.memory_type == old.memory_type
+                && key.is_none()
+            {
+                let original: Option<String> = tx.query_row(
+                    "SELECT fact_key FROM memory_entries WHERE id=?1",
+                    [&old.id],
+                    |row| row.get(0),
+                )?;
+                key = original.filter(|v| {
+                    !changed
+                        || v.starts_with("procedure:")
+                        || v.starts_with("default:")
+                        || v == ingest::rules::CHECKPOINT
+                });
             }
             if moved {
                 ensure_room(&tx, &e, false, false)?;
             }
             e.lifecycle = old.lifecycle;
+            if disputed && (automatic || source == Source::Manual) {
+                e.lifecycle.status = "active".into();
+            }
             e.created_at = old.created_at;
             if changed {
-                e.lifecycle.evidence_count = 1;
+                e.lifecycle.revision = e.lifecycle.revision.saturating_add(1);
+                e.lifecycle.evidence_count = if promoted { 2 } else { 1 };
                 e.lifecycle.last_confirmed_at = None;
                 e.last_used_at = None;
-                if source == Source::Manual && old.source_text.is_some() {
-                    e.source_text = None;
-                    e.tags.retain(|t| t != "user-stated");
+                if source == Source::Manual {
+                    if old.source_text.is_some() {
+                        e.source_text = None;
+                    }
+                    e.tags.retain(|t| {
+                        !matches!(
+                            t.as_str(),
+                            "user-stated"
+                                | "standing-rule"
+                                | "ai-selected"
+                                | "observed"
+                                | "checkpoint"
+                                | ingest::rules::amend::TAG
+                        )
+                    });
                 }
             } else {
                 e.last_used_at = old.last_used_at;
@@ -379,6 +519,16 @@ impl Store {
             );
             victim = ensure_room(&tx, &e, automatic, true)?;
         }
+        // Only the verified ingestion path can introduce an evidence pair.
+        // Keep it through a title-only edit, clear it on a correction.
+        if automatic {
+            e.lifecycle
+                .source_predicate
+                .clone_from(&input.lifecycle.source_predicate);
+        } else if e.source_text.is_none() || e.scope_type != "user" || e.memory_type != "user_trait"
+        {
+            e.lifecycle.source_predicate = None;
+        }
         e.lifecycle.origin = match source {
             Source::Manual => "manual".into(),
             Source::Automatic => "automatic".into(),
@@ -387,6 +537,28 @@ impl Store {
         };
         if automatic && e.source_text.is_some() {
             e.lifecycle.last_confirmed_at = Some(e.updated_at.clone());
+        }
+        if automatic && !e.pinned && ingest::rules::checkpoint(&e) {
+            e.lifecycle.expires_at = Some(tx.query_row(
+                "SELECT strftime('%Y-%m-%dT%H:%M:%fZ',?1,'+14 days')",
+                [&e.updated_at],
+                |r| r.get(0),
+            )?);
+        } else if source == Source::Manual && key.as_deref() == Some(ingest::rules::CHECKPOINT) {
+            e.lifecycle.expires_at = None;
+        } else if automatic && workflow::observed(&e) {
+            let corroborated = e.lifecycle.evidence_count >= 2;
+            e.confidence = if corroborated { 0.85 } else { 0.55 };
+            e.lifecycle.expires_at = Some(tx.query_row(
+                "SELECT strftime('%Y-%m-%dT%H:%M:%fZ',?1,?2)",
+                params![
+                    e.updated_at,
+                    if corroborated { "+45 days" } else { "+14 days" }
+                ],
+                |r| r.get(0),
+            )?);
+        } else if (automatic || source == Source::Manual) && e.memory_type == "step" {
+            e.lifecycle.expires_at = None;
         }
         ensure!(
             serde_json::to_vec(&e)?.len() <= MAX_BYTES,
@@ -398,7 +570,7 @@ impl Store {
         // Other manual notes, pins, agents and independent slots are intact.
         if source == Source::Manual
             && e.pinned
-            && matches!(e.scope_type.as_str(), "user" | "project")
+            && matches!(e.scope_type.as_str(), "user" | "project" | "agent")
             && matches!(e.memory_type.as_str(), "user_trait" | "knowledge")
         {
             tx.execute(
@@ -410,6 +582,15 @@ impl Store {
             )?;
         }
         Self::write_workspace_memory(&tx, &e, key.as_deref())?;
+        if let Some(key) = key.as_deref() {
+            crate::reflection::retire_superseded(&tx, &e, key)?;
+        }
+        if automatic {
+            consolidation::remember_run(&tx, &e)?;
+            if let Some(link) = link {
+                link.attach(&tx, &e.id)?
+            }
+        }
         tx.commit()?;
         drop(conn);
         if let Some(id) = victim {

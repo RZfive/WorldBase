@@ -94,12 +94,15 @@ class _AgentMemoryAccessState extends State<AgentMemoryAccess> {
             toggle('agent', '使用助手专属记忆', scope: true),
             if (scopes.contains('agent')) ...[
               toggle('allowAgentSkills', '自动记录技能组合'),
-              toggle('allowSteps', '自动记录操作步骤'),
+              toggle('allowKnowledge', '自动记录助手规则与项目约定'),
             ],
+            if (active.isNotEmpty) toggle('allowSteps', '记录工作流程与验证步骤'),
             Padding(
               padding: const EdgeInsets.fromLTRB(14, 6, 14, 12),
               child: Text(
-                '关闭一个范围后，此助手在本机对话中不会读取或自动写入这类记忆。已有内容会保留。',
+                scopes.contains('agent')
+                    ? '说“仅此助手以后用英文回复”可单独设置当前助手。助手专属规则优先于个人默认设置，只对这个助手生效。关闭范围后已有内容会保留。'
+                    : '关闭一个范围后，此助手在本机对话中不会读取或自动写入这类记忆。已有内容会保留。',
                 style: TextStyle(fontSize: 12.5, height: 1.5, color: p.ink2),
               ),
             ),

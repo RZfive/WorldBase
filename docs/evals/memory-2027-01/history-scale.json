@@ -1,0 +1,191 @@
+{
+  "answerable": 470,
+  "counts": {
+    "m": {
+      "anchor": {
+        "all10": 408,
+        "all5": 378,
+        "hit1": 378,
+        "hit10": 452,
+        "hit5": 439
+      },
+      "previous": {
+        "all10": 416,
+        "all5": 379,
+        "hit1": 378,
+        "hit10": 452,
+        "hit5": 440
+      },
+      "sessions": {
+        "maximum": 490,
+        "median": 476.0,
+        "minimum": 460,
+        "total": 237655
+      },
+      "support": {
+        "all10": 418,
+        "all5": 386,
+        "hit1": 378,
+        "hit10": 454,
+        "hit5": 442
+      },
+      "turns": {
+        "maximum": 5229,
+        "median": 4894.0,
+        "minimum": 4586,
+        "total": 2446993
+      }
+    },
+    "s": {
+      "anchor": {
+        "all10": 452,
+        "all5": 430,
+        "hit1": 432,
+        "hit10": 467,
+        "hit5": 464
+      },
+      "sessions": {
+        "maximum": 62,
+        "median": 48.0,
+        "minimum": 38,
+        "total": 23867
+      },
+      "support": {
+        "all10": 459,
+        "all5": 447,
+        "hit1": 432,
+        "hit10": 470,
+        "hit5": 467
+      },
+      "turns": {
+        "maximum": 616,
+        "median": 491.0,
+        "minimum": 396,
+        "total": 246750
+      }
+    }
+  },
+  "differing": {
+    "date": 497,
+    "gold": 0,
+    "kind": 0,
+    "question": 0
+  },
+  "executable": "e7b8efdbca704518c77f3b580526e3fda4ebaaa4beb363af1a2e22e022b39e43",
+  "fixtures": {
+    "m": "9d79e5524794a2e6900a3aa9cb7d9152c5a3e8319c9a87c25494ba1eacee495f",
+    "s": "d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442"
+  },
+  "format": "longmemeval-cleaned-scale-v2",
+  "large_pool_change": {
+    "all10": {
+      "delta_pp": 0.43,
+      "losses": 0,
+      "mcnemar_exact_two_sided_p": 0.5,
+      "paired_question_bootstrap_95_pp": [
+        0.0,
+        1.06
+      ],
+      "ties": 468,
+      "wins": 2
+    },
+    "all5": {
+      "delta_pp": 1.49,
+      "losses": 5,
+      "mcnemar_exact_two_sided_p": 0.143463,
+      "paired_question_bootstrap_95_pp": [
+        -0.21,
+        3.19
+      ],
+      "ties": 453,
+      "wins": 12
+    },
+    "hit5": {
+      "delta_pp": 0.43,
+      "losses": 3,
+      "mcnemar_exact_two_sided_p": 0.726562,
+      "paired_question_bootstrap_95_pp": [
+        -0.64,
+        1.7
+      ],
+      "ties": 462,
+      "wins": 5
+    }
+  },
+  "m_bytes": 2737100077,
+  "m_change": {
+    "all10": {
+      "delta_pp": 2.13,
+      "losses": 1,
+      "mcnemar_exact_two_sided_p": 0.00634766,
+      "paired_question_bootstrap_95_pp": [
+        0.85,
+        3.62
+      ],
+      "ties": 458,
+      "wins": 11
+    },
+    "all5": {
+      "delta_pp": 1.7,
+      "losses": 8,
+      "mcnemar_exact_two_sided_p": 0.15159,
+      "paired_question_bootstrap_95_pp": [
+        -0.43,
+        3.62
+      ],
+      "ties": 446,
+      "wins": 16
+    },
+    "hit5": {
+      "delta_pp": 0.64,
+      "losses": 5,
+      "mcnemar_exact_two_sided_p": 0.581055,
+      "paired_question_bootstrap_95_pp": [
+        -0.85,
+        2.13
+      ],
+      "ties": 457,
+      "wins": 8
+    }
+  },
+  "n": 500,
+  "s_ranks": [
+    "d8b61b58c2e82b6b3d22ddc1092cf05dac92b8d43aabb23ed5c9abaf179e83b5",
+    "52b55651d8bbe2f523c664fa79668a3721bf31792a204a210a6f560b49caa338"
+  ],
+  "scale": {
+    "all10": {
+      "delta_pp": -8.72,
+      "losses": 41,
+      "mcnemar_exact_two_sided_p": 9.09495e-13,
+      "paired_question_bootstrap_95_pp": [
+        -11.28,
+        -6.38
+      ],
+      "ties": 429,
+      "wins": 0
+    },
+    "all5": {
+      "delta_pp": -12.98,
+      "losses": 62,
+      "mcnemar_exact_two_sided_p": 1.38778e-17,
+      "paired_question_bootstrap_95_pp": [
+        -16.17,
+        -9.79
+      ],
+      "ties": 407,
+      "wins": 1
+    },
+    "hit5": {
+      "delta_pp": -5.32,
+      "losses": 25,
+      "mcnemar_exact_two_sided_p": 5.96046e-08,
+      "paired_question_bootstrap_95_pp": [
+        -7.45,
+        -3.4
+      ],
+      "ties": 445,
+      "wins": 0
+    }
+  }
+}

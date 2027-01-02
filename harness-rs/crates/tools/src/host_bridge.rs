@@ -31,6 +31,10 @@ pub struct HostBridge {
     inner: std::sync::Mutex<Option<Arc<dyn HostChannel>>>,
     // The hub creates a separate bridge for each run, including child runs.
     pages: std::sync::Mutex<PageTargets>,
+    // Cloned services share the same host grant. A per-turn restriction may
+    // be stricter than the user's persisted conversation settings.
+    pub(crate) memory_mode: std::sync::Mutex<worldbase_protocol::types::MemoryMode>,
+    pub(crate) require_cli_history: std::sync::atomic::AtomicBool,
 }
 
 #[derive(Default)]

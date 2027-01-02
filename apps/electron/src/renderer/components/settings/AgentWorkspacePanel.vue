@@ -984,6 +984,7 @@ if (section === 'agents') {
                 />
               </div>
               <h3>{{ $t('settings.agentWorkspace.memorySettings') }}</h3>
+              <p class="text-ui-caption text-ui-muted leading-relaxed">{{ $t('settings.agentWorkspace.memoryScopeHelp') }}</p>
               <div class="check-grid">
                 <div>
                   <h3>{{ $t('settings.agentWorkspace.memoryScopes') }}</h3>
@@ -1011,6 +1012,7 @@ if (section === 'agents') {
                   <label class="check-row"><UiCheckbox as-child><input v-model="draftAgent.autoReplyRequireMention" :disabled="!draftAgent.autoReplyEnabled" type="checkbox"></UiCheckbox><span>{{ $t('settings.agentWorkspace.requireMention') }}</span></label>
                 </div>
               </div>
+              <p class="text-ui-caption text-ui-muted leading-relaxed">{{ $t('settings.agentWorkspace.memoryScopeOrder') }}</p>
             </div>
           </details>
         </div>

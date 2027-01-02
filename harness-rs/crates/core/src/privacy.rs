@@ -19,7 +19,13 @@ The client restores these locally. Never guess, shorten, or replace them with ge
 Never put placeholders in commands or file contents. Use cwd and relative paths, \
 and make narrow edits that leave masked values intact.\n\n";
 
-const UNRESOLVED_MEMORY: &str = "This memory identifier cannot be verified. Use an exact contact placeholder from this request or ask for clarification. Do not guess or browse other records.";
+const UNRESOLVED_MEMORY: &str = "This memory identifier cannot be verified. Do not repeat this lookup or browse other records. Only a complete, valid contact reference from this request can identify the record. If absent, follow the requested missing-data format or ask for clarification.";
+
+const UNBOUND_LOOKUP: &str = "<runtime-note>The lookup mentions an unverified contact placeholder. \
+There is no original value for it in this request. Treat the requested lookup as unavailable. \
+Do not use tools to resolve it, retry, guess or browse other records. Follow the user's missing-data \
+format directly if specified. Otherwise ask for the contact or a separate reference. \
+本轮没有这个代号的原值，无法据此核对联系人。不要尝试搜索、猜测或改查其他记录。若用户指定了信息不足时的答复，直接按指定格式回答。否则请对方补充可核对的线索。</runtime-note>";
 
 const UNRESOLVED_PATH: &str = "This path contains an invalid placeholder. Do not reuse it. \
 Use relative paths in the selected folder or a verified cwd for run_shell_command. \
@@ -379,6 +385,53 @@ impl Hub {
     }
 }
 
+// Evaluate the actual post-redaction binding only for the latest plain
+// user query. Never consult or append to stored chat history, tool results,
+// approval evidence or an earlier turn. This grants no tool permissions.
+fn unbound_lookup(messages: &[LlmMessage], restore: Option<&Restorer>) -> bool {
+    let Some(last) = messages.last() else {
+        return false;
+    };
+    if !matches!(last.role, worldbase_providers::LlmRole::User) {
+        return false;
+    }
+    let [ContentBlock::Text { text }] = last.content.as_slice() else {
+        return false;
+    };
+    if text.len() > 2048
+        || !restore
+            .unwrap_or(&Restorer::default())
+            .unbound_contact(text)
+    {
+        return false;
+    }
+    let q = text.to_lowercase();
+    [
+        "查记忆",
+        "查我的记忆",
+        "查询",
+        "记忆中",
+        "记忆里",
+        "还记得",
+        "查找",
+        "查一下",
+        "对应的",
+        "谁的",
+        "look up",
+        "lookup",
+        "find my",
+        "my contacts",
+        "my records",
+        "my memory",
+        "my saved",
+        "from memory",
+        "do you remember",
+        "whose ",
+    ]
+    .iter()
+    .any(|trigger| q.contains(trigger))
+}
+
 #[async_trait::async_trait]
 impl Provider for GuardedProvider {
     fn can_drain_usage(&self) -> bool {
@@ -457,6 +510,15 @@ impl Provider for GuardedProvider {
                 .to_mut()
                 .insert_str(0, PLACEHOLDER_GUIDANCE);
         }
+        if !options.require_unmodified_input
+            && tools.iter().any(|tool| tool.name == "memory_search")
+            && unbound_lookup(&messages, restore.as_ref())
+        {
+            messages.push(LlmMessage::text(
+                worldbase_providers::LlmRole::User,
+                UNBOUND_LOOKUP,
+            ));
+        }
         let prior_mask = literal_mask_location(
             system.as_deref(),
             options.dynamic_system_suffix.as_deref(),
@@ -508,8 +570,8 @@ fn redact_message(mask: &mut Redactor, message: &mut LlmMessage) {
 }
 
 fn restore_display_text(restore: &Restorer, text: &mut String) {
-    if text.contains("[WB_") {
-        *text = restore.restore(text);
+    if text.contains("WB_") {
+        *text = restore.restore_display(text);
     }
 }
 
@@ -678,10 +740,10 @@ fn restore_response(
                     }
                 }
                 mut end => {
-                    if let Some(text) = thinking.finish() {
+                    if let Some(text) = restore.finish_display(&mut thinking) {
                         output.push(Ok(StreamChunk::ThinkingDelta(text)));
                     }
-                    if let Some(text) = pending.finish() {
+                    if let Some(text) = restore.finish_display(&mut pending) {
                         output.push(Ok(StreamChunk::TextDelta(text)));
                     }
                     if let Ok(StreamChunk::Completed { assistant, .. }) = &mut end {
@@ -870,6 +932,55 @@ mod tests {
             }],
         };
         assert_eq!(literal_mask_location(None, None, &[call]), "tool_args");
+    }
+
+    #[test]
+    fn pasted_contacts_are_checked_against_the_current_mask_before_search() {
+        let mut mask = Redactor::for_chat();
+        let mut alias = "Sage+support@example.org".to_owned();
+        mask.mask(&mut alias);
+        let issued = mask.into_restorer().unwrap();
+        let mut mask = Redactor::for_chat();
+        mask.mask(&mut "Sage+support@example.org".to_owned());
+        let elsewhere = mask.into_restorer().unwrap();
+        let query = LlmMessage::text(
+            LlmRole::User,
+            format!("查我的记忆，{alias} 对应的记录是什么？"),
+        );
+        assert!(!unbound_lookup(std::slice::from_ref(&query), Some(&issued)));
+        assert!(unbound_lookup(
+            std::slice::from_ref(&query),
+            Some(&elsewhere)
+        ));
+        assert!(unbound_lookup(std::slice::from_ref(&query), None));
+        assert!(unbound_lookup(
+            &[LlmMessage::text(
+                LlmRole::User,
+                "Look up [REDACTED_phone] in my contacts."
+            )],
+            None
+        ));
+        for text in [
+            format!("Write tests for this placeholder {alias}"),
+            format!("查一下 {alias} 和 me@example.org"),
+            format!("查一下 {alias} 和 [REDACTED_phone]"),
+            "Look up [REDACTED_password]".into(),
+            "查找 [WB_path_123456789abcdef0_1]".into(),
+            "请查询刚才的对话。".into(),
+        ] {
+            assert!(!unbound_lookup(
+                &[query.clone(), LlmMessage::text(LlmRole::User, text)],
+                None
+            ));
+        }
+        assert!(!unbound_lookup(
+            &[LlmMessage::text(
+                LlmRole::Assistant,
+                format!("Look up {alias}")
+            )],
+            None
+        ));
+        assert!(!UNBOUND_LOOKUP.contains(&alias));
     }
 
     #[test]

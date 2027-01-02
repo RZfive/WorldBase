@@ -1,0 +1,290 @@
+{
+  "arms": {
+    "dynamic-environment": {
+      "cli": {
+        "calls": 36,
+        "caps": 0,
+        "default_mode": 0,
+        "empty": 0,
+        "has_task_id": 8,
+        "searched": 8,
+        "steps_mode": 1,
+        "unknown": 1
+      },
+      "correct": {
+        "cli": 5,
+        "desktop": 4,
+        "none": 0,
+        "tasks": 0
+      },
+      "desktop": {
+        "calls": 49,
+        "caps": 2,
+        "default_mode": 0,
+        "empty": 2,
+        "has_task_id": 8,
+        "searched": 8,
+        "steps_mode": 3,
+        "unknown": 0
+      },
+      "first_read": {
+        "both_correct": 4,
+        "both_read": 8,
+        "diverged_after_same_result": 0,
+        "same_query": 3,
+        "same_result": 3
+      },
+      "n": 8
+    },
+    "enterprise": {
+      "cli": {
+        "calls": 79,
+        "caps": 2,
+        "default_mode": 0,
+        "empty": 2,
+        "has_task_id": 12,
+        "searched": 12,
+        "steps_mode": 2,
+        "unknown": 1
+      },
+      "correct": {
+        "cli": 7,
+        "desktop": 7,
+        "none": 0,
+        "tasks": 2
+      },
+      "desktop": {
+        "calls": 81,
+        "caps": 4,
+        "default_mode": 0,
+        "empty": 4,
+        "has_task_id": 12,
+        "searched": 12,
+        "steps_mode": 4,
+        "unknown": 0
+      },
+      "first_read": {
+        "both_correct": 5,
+        "both_read": 12,
+        "diverged_after_same_result": 1,
+        "same_query": 4,
+        "same_result": 4
+      },
+      "n": 12
+    },
+    "overall": {
+      "cli": {
+        "calls": 127,
+        "caps": 3,
+        "default_mode": 0,
+        "empty": 3,
+        "has_task_id": 24,
+        "searched": 24,
+        "steps_mode": 4,
+        "unknown": 1
+      },
+      "correct": {
+        "cli": 15,
+        "desktop": 15,
+        "none": 1,
+        "tasks": 8
+      },
+      "desktop": {
+        "calls": 123,
+        "caps": 4,
+        "default_mode": 0,
+        "empty": 4,
+        "has_task_id": 24,
+        "searched": 24,
+        "steps_mode": 8,
+        "unknown": 0
+      },
+      "first_read": {
+        "both_correct": 12,
+        "both_read": 24,
+        "diverged_after_same_result": 2,
+        "same_query": 10,
+        "same_result": 10
+      },
+      "n": 24
+    },
+    "procedure": {
+      "cli": {
+        "calls": 42,
+        "caps": 1,
+        "default_mode": 0,
+        "empty": 1,
+        "has_task_id": 8,
+        "searched": 8,
+        "steps_mode": 3,
+        "unknown": 0
+      },
+      "correct": {
+        "cli": 5,
+        "desktop": 5,
+        "none": 0,
+        "tasks": 4
+      },
+      "desktop": {
+        "calls": 33,
+        "caps": 1,
+        "default_mode": 0,
+        "empty": 1,
+        "has_task_id": 8,
+        "searched": 8,
+        "steps_mode": 4,
+        "unknown": 0
+      },
+      "first_read": {
+        "both_correct": 4,
+        "both_read": 8,
+        "diverged_after_same_result": 0,
+        "same_query": 3,
+        "same_result": 3
+      },
+      "n": 8
+    },
+    "static-environment": {
+      "cli": {
+        "calls": 49,
+        "caps": 2,
+        "default_mode": 0,
+        "empty": 2,
+        "has_task_id": 8,
+        "searched": 8,
+        "steps_mode": 0,
+        "unknown": 0
+      },
+      "correct": {
+        "cli": 5,
+        "desktop": 6,
+        "none": 1,
+        "tasks": 4
+      },
+      "desktop": {
+        "calls": 41,
+        "caps": 1,
+        "default_mode": 0,
+        "empty": 1,
+        "has_task_id": 8,
+        "searched": 8,
+        "steps_mode": 1,
+        "unknown": 0
+      },
+      "first_read": {
+        "both_correct": 4,
+        "both_read": 8,
+        "diverged_after_same_result": 2,
+        "same_query": 4,
+        "same_result": 4
+      },
+      "n": 8
+    },
+    "web": {
+      "cli": {
+        "calls": 48,
+        "caps": 1,
+        "default_mode": 0,
+        "empty": 1,
+        "has_task_id": 12,
+        "searched": 12,
+        "steps_mode": 2,
+        "unknown": 0
+      },
+      "correct": {
+        "cli": 8,
+        "desktop": 8,
+        "none": 1,
+        "tasks": 6
+      },
+      "desktop": {
+        "calls": 42,
+        "caps": 0,
+        "default_mode": 0,
+        "empty": 0,
+        "has_task_id": 12,
+        "searched": 12,
+        "steps_mode": 4,
+        "unknown": 0
+      },
+      "first_read": {
+        "both_correct": 7,
+        "both_read": 12,
+        "diverged_after_same_result": 1,
+        "same_query": 6,
+        "same_result": 6
+      },
+      "n": 12
+    }
+  },
+  "build": "c0e85e3b2a75dfed04e15fc8938c4e528a7b85c877e455e896b52dcca972825a",
+  "cli_vs_page": {
+    "delta_pp": 29.17,
+    "losses": 3,
+    "mcnemar_exact_two_sided_p": 0.0922852,
+    "paired_question_bootstrap_95_pp": [
+      0.0,
+      58.33
+    ],
+    "ties": 11,
+    "wins": 10
+  },
+  "desktop_vs_cli": {
+    "delta_pp": 0.0,
+    "losses": 3,
+    "mcnemar_exact_two_sided_p": 1.0,
+    "paired_question_bootstrap_95_pp": [
+      -20.83,
+      20.83
+    ],
+    "ties": 18,
+    "wins": 3
+  },
+  "desktop_vs_page": {
+    "delta_pp": 29.17,
+    "losses": 2,
+    "mcnemar_exact_two_sided_p": 0.0654297,
+    "paired_question_bootstrap_95_pp": [
+      4.17,
+      54.17
+    ],
+    "ties": 13,
+    "wins": 9
+  },
+  "histories": {
+    "enterprise": "f2352de14309ec8e5b2855781c076878fa91f7ea4c0f4d7ea45341f29c7fa3d2",
+    "web": "03427692fe03ff054fc28aabff7cb8cf91500051f4e5aedbfab181015b21ebc3"
+  },
+  "model": "deepseek/deepseek-v4.1-flash-1214",
+  "page_sha256": "8b03c0ffdccbd13d8a06a0b8261a29fe60b4ea28a7e4cb17acca337b1c30ba0e",
+  "predictions": {
+    "none": "f9742139c81d15bb3123f95d42b376591b2d72db806ce567447f9cf1be3673a1",
+    "tasks": "fa391c4b7cc77fe7f6b4ed7042050430d5ab6c71abbbeee0df255be3d576d857"
+  },
+  "protocol": "711ddc16c62a5a00432857b99a84e0c7f8c5a01b75507fc93d48def9bfcf740b",
+  "provider": {
+    "catalog_checks": [
+      "2027-01-01T21:08:07.000Z"
+    ],
+    "served": [
+      "deepseek-v4.1-flash"
+    ],
+    "tokens": {
+      "cached": 3272192,
+      "input": 4602163,
+      "output": 27634
+    },
+    "verified_turns": 48
+  },
+  "raw_sha256": "0d79a3d0cc0146c949e7d5e0d4059b28392bbad4fcac058a588484f356e3d15e",
+  "reader_limit": 384,
+  "sample": "7263abc745054a196efa59df4f9797541e3ba0ce439f1df2d95f3c4ad1b401d5",
+  "temperature": 0,
+  "tools": [
+    "finish_task",
+    "read_transcript_range",
+    "recall_context",
+    "search_conversations",
+    "search_transcript"
+  ]
+}

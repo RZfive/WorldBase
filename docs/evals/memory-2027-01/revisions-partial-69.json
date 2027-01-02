@@ -1,0 +1,79 @@
+{
+  "build_sha256": "238ac238c5d7687b404a09d54cfba11b65834b363ea62f8f98444333b8c06a75",
+  "by_direction": {
+    "CC": {
+      "complete_reads": 0,
+      "completed": [],
+      "correct": 0,
+      "exact": 0,
+      "stale_in_reply": 0,
+      "stale_word_in_workflow_after_edit": 0,
+      "verified_revisions": 0
+    },
+    "CD": {
+      "complete_reads": 5,
+      "completed": [
+        "new",
+        "insert",
+        "replace",
+        "remove",
+        "forget"
+      ],
+      "correct": 5,
+      "exact": 5,
+      "stale_in_reply": 0,
+      "stale_word_in_workflow_after_edit": 0,
+      "verified_revisions": 5
+    },
+    "DC": {
+      "complete_reads": 6,
+      "completed": [
+        "new",
+        "insert",
+        "replace",
+        "remove",
+        "forget",
+        "history"
+      ],
+      "correct": 6,
+      "exact": 6,
+      "stale_in_reply": 0,
+      "stale_word_in_workflow_after_edit": 0,
+      "verified_revisions": 5
+    },
+    "DD": {
+      "complete_reads": 6,
+      "completed": [
+        "new",
+        "insert",
+        "replace",
+        "remove",
+        "forget",
+        "history"
+      ],
+      "correct": 6,
+      "exact": 6,
+      "stale_in_reply": 0,
+      "stale_word_in_workflow_after_edit": 0,
+      "verified_revisions": 5
+    }
+  },
+  "protocol": "Interrupted run. Completed records only. No complete-set accuracy.",
+  "provider": {
+    "catalog_checks": [
+      "2027-01-01T11:48:28.000Z"
+    ],
+    "served": [
+      "deepseek-v4.1-flash"
+    ],
+    "tokens": {
+      "cached": 377344,
+      "input": 1033061,
+      "output": 1412
+    },
+    "verified_turns": 38
+  },
+  "redaction": true,
+  "sha256": "9c234917b9f5fd5fb6f66ca20f5416201e00cde7d36f4adcb158180664b10bd0",
+  "stop": "CLI partial result on the third progress notice in CD history before the next question."
+}

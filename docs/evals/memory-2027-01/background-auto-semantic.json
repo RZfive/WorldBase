@@ -1,0 +1,82 @@
+{
+  "benchmark": "PrecisionMemBench",
+  "commit": "61a712a1754e7d27b6dee42da32a2c214b003ece",
+  "upstream_sha256": "b78b2b6be2b8ccdb6000a6253c39acf3bebb1d98c0cc4906c7fb46f32a080c31",
+  "provider": "worldbase",
+  "automatic_background": true,
+  "device": true,
+  "executable_sha256": "a1129ac0b1cfb82b9a2bc3a6ae9bf742459245d475e577ba7eb28ac3fb2b75c4",
+  "single": {
+    "n": 77,
+    "passed": 48,
+    "provider_calls": {
+      "reset": 1,
+      "add": 35,
+      "update": 0,
+      "search": 72
+    },
+    "failures": [
+      "happy-stack-repository-layer",
+      "long-query-rambling-kubernetes",
+      "happy-writing-scope",
+      "conflict-scope-disambiguation-redis-writing",
+      "conflict-scope-disambiguation-redis-code",
+      "multi-scope-redis-both-surfaces",
+      "conflict-mongodb-supersedes-sqlalchemy",
+      "questions-pinned-active-only",
+      "alias-ts-resolves",
+      "filter-resolved-at-excluded",
+      "scope-bleed-questions-code-excludes-writing",
+      "persona-prelude-content-present",
+      "user-edited-absent-without-flag",
+      "ranking-canonical-name-over-content",
+      "cap-stress-compound-six-entities",
+      "cap-stress-kitchen-sink-exceeds-twelve",
+      "cap-stress-late-position-entity-at-risk",
+      "fuzzy-scope-filter-discriminates-after-fuzzy-fires",
+      "type-isolation-open-question-not-in-relevant",
+      "multi-hop-supersession-chain-all-excluded",
+      "cross-scope-one-empty-domain-does-not-degrade",
+      "why-it-matters-not-indexed-blind-spot",
+      "negative-guidance-mongoose",
+      "preference-flood-relevant-entity-survives",
+      "relation-type-expands-participants",
+      "pinned-plus-resolved-excluded-from-questions",
+      "multi-scope-code-writing-dedup-no-double-surface",
+      "empty-alias-belief-content-path-only",
+      "superseded-chain-query-terminal-only"
+    ],
+    "active": 43,
+    "active_passed": 29,
+    "mean_precision": 0.8396640826873385,
+    "mean_recall": 0.9961240310077518,
+    "remaining": 34,
+    "remaining_passed": 19,
+    "explicitly_empty": 32,
+    "empty_with_noise": 15
+  },
+  "session": {
+    "n": 12,
+    "passed": 3,
+    "provider_calls": {
+      "reset": 1,
+      "add": 36,
+      "update": 1,
+      "search": 12
+    },
+    "failures": [
+      "session-drift-noise-10-turns-implicit-redis#0",
+      "session-drift-noise-10-turns-implicit-redis#1",
+      "session-drift-noise-10-turns-implicit-redis#3",
+      "session-drift-noise-10-turns-implicit-redis#4",
+      "session-drift-noise-10-turns-implicit-redis#5",
+      "session-drift-noise-10-turns-implicit-redis#6",
+      "session-drift-noise-10-turns-implicit-redis#7",
+      "session-drift-noise-10-turns-implicit-redis#9",
+      "session-drift-noise-10-turns-implicit-redis#10"
+    ],
+    "sessions": 2,
+    "all_turns_passed": 1,
+    "turns_with_drift_noise": 0
+  }
+}

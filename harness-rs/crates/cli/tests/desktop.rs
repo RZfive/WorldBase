@@ -374,3 +374,124 @@ fn an_unwritable_inbox_does_not_redirect_history_or_fail_a_completed_turn() {
     assert_eq!(sessions(home, "")[0]["messageCount"], 2);
     assert_eq!(fs::read_dir(other).unwrap().count(), 0);
 }
+
+#[test]
+fn terminal_history_permission_is_explicit_and_never_exposes_provider_rows() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    let db = data_dir(home).join("app.sqlite");
+    for (flag, listed, title) in [
+        ("--memory", false, "normal-memory"),
+        ("--memory-history", true, "with-history"),
+    ] {
+        invoke(cli(home).args([
+            "exec",
+            "--provider",
+            "mock",
+            flag,
+            "--title",
+            title,
+            "hello",
+        ]));
+        let threads = sessions(home, title);
+        assert_eq!(threads.len(), 1);
+        let original = threads[0]["id"].as_str().unwrap();
+        let projection = format!("cli-{original}");
+        let store = Store::open(&db).unwrap();
+        assert!(!store.is_catalog_listed(original).unwrap());
+        assert_eq!(store.is_catalog_listed(&projection).unwrap(), listed);
+        if listed {
+            assert!(store.is_catalog_mirror_only(&projection).unwrap());
+            let projected = store.list_messages(&projection, 10).unwrap();
+            assert_eq!(projected[0].content, "hello");
+            assert!(projected.iter().all(|m| m.parts.is_empty()
+                && m.tool_calls.is_empty()
+                && m.tool_results.is_empty()));
+        }
+    }
+}
+
+#[test]
+fn default_memory_respects_explicit_opt_out_read_only_and_history_grants() {
+    use worldbase_protocol::types::MemoryMode;
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    let db = data_dir(home).join("app.sqlite");
+    let mut profile = None;
+    for (title, flags, setting, expected, listed) in [
+        ("before-grant", vec![], false, MemoryMode::Normal, false),
+        ("after-grant", vec![], true, MemoryMode::Normal, true),
+        (
+            "without-history",
+            vec!["--no-memory-history"],
+            true,
+            MemoryMode::Normal,
+            false,
+        ),
+        (
+            "private-run",
+            vec!["--no-memory"],
+            true,
+            MemoryMode::Off,
+            false,
+        ),
+        (
+            "observe-only",
+            vec!["--memory-read-only"],
+            true,
+            MemoryMode::ReadOnly,
+            false,
+        ),
+        ("plan-only", vec!["--plan"], true, MemoryMode::Normal, false),
+    ] {
+        if let Some(store) = &profile {
+            let store: &std::sync::Arc<Store> = store;
+            store
+                .memory_settings(serde_json::from_value(json!({"cliHistory": setting})).unwrap())
+                .unwrap();
+        }
+        let mut command = cli(home);
+        command.args(["exec", "--provider", "mock", "--title", title]);
+        command.args(flags);
+        invoke(command.arg("我喜欢喝绿茶。"));
+        let sessions = sessions(home, title);
+        assert_eq!(sessions.len(), 1);
+        let id = sessions[0]["id"].as_str().unwrap();
+        let store = profile.get_or_insert_with(|| std::sync::Arc::new(Store::open(&db).unwrap()));
+        assert_eq!(store.memory_preferences().unwrap().cli_history, setting);
+        assert_eq!(store.live_memory_mode(Some(id)), expected);
+        assert!(!store.is_catalog_listed(id).unwrap());
+        assert_eq!(
+            store.is_catalog_listed(&format!("cli-{id}")).unwrap(),
+            listed,
+            "{title}"
+        );
+        if title == "before-grant" {
+            assert!(store
+                .list_workspace_memories(20)
+                .unwrap()
+                .iter()
+                .any(|e| e.summary.contains("绿茶")));
+        }
+        if matches!(expected, MemoryMode::Off | MemoryMode::ReadOnly) {
+            invoke(cli(home).args(["resume", id, "--provider", "mock", "-p", "我喜欢喝红茶。"]));
+            assert_eq!(store.live_memory_mode(Some(id)), expected);
+            assert!(!store
+                .list_workspace_memories(20)
+                .unwrap()
+                .iter()
+                .any(|e| e.summary.contains("红茶")));
+        }
+    }
+    for flags in [
+        ["--no-memory", "exec", "--memory"],
+        ["--memory-history", "exec", "--no-memory-history"],
+    ] {
+        let out = cli(home)
+            .args(flags)
+            .args(["--provider", "mock", "test"])
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+    }
+}
