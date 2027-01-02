@@ -4284,7 +4284,7 @@ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 
 [[package]]
 name = "worldbase-app-server"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -4303,7 +4303,7 @@ dependencies = [
 
 [[package]]
 name = "worldbase-cli"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -4333,7 +4333,7 @@ dependencies = [
 
 [[package]]
 name = "worldbase-coding"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -4355,7 +4355,7 @@ dependencies = [
 
 [[package]]
 name = "worldbase-core"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -4398,7 +4398,7 @@ dependencies = [
 
 [[package]]
 name = "worldbase-docs"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "anyhow",
  "calamine",
@@ -4413,7 +4413,7 @@ dependencies = [
 
 [[package]]
 name = "worldbase-exec"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "anyhow",
  "libc",
@@ -4431,7 +4431,7 @@ dependencies = [
 
 [[package]]
 name = "worldbase-group"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -4446,7 +4446,7 @@ dependencies = [
 
 [[package]]
 name = "worldbase-im-gateway"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "aes",
  "anyhow",
@@ -4473,7 +4473,7 @@ dependencies = [
 
 [[package]]
 name = "worldbase-lan"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -4501,7 +4501,7 @@ dependencies = [
 
 [[package]]
 name = "worldbase-lan-api"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -4531,7 +4531,7 @@ dependencies = [
 
 [[package]]
 name = "worldbase-mcp-client"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -4551,7 +4551,7 @@ dependencies = [
 
 [[package]]
 name = "worldbase-memory"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -4580,7 +4580,7 @@ dependencies = [
 
 [[package]]
 name = "worldbase-mobile-ffi"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -4602,7 +4602,7 @@ dependencies = [
 
 [[package]]
 name = "worldbase-online-groups"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -4627,7 +4627,7 @@ dependencies = [
 
 [[package]]
 name = "worldbase-plugins"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4642,7 +4642,7 @@ dependencies = [
 
 [[package]]
 name = "worldbase-privacy"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "aho-corasick",
  "hmac",
@@ -4654,7 +4654,7 @@ dependencies = [
 
 [[package]]
 name = "worldbase-project-runtime"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "anyhow",
  "reqwest",
@@ -4673,7 +4673,7 @@ dependencies = [
 
 [[package]]
 name = "worldbase-protocol"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -4683,7 +4683,7 @@ dependencies = [
 
 [[package]]
 name = "worldbase-providers"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -4705,7 +4705,7 @@ dependencies = [
 
 [[package]]
 name = "worldbase-scaffold"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "anyhow",
  "serde",
@@ -4715,7 +4715,7 @@ dependencies = [
 
 [[package]]
 name = "worldbase-scheduler"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4731,7 +4731,7 @@ dependencies = [
 
 [[package]]
 name = "worldbase-search"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "anyhow",
  "ignore",
@@ -4744,7 +4744,7 @@ dependencies = [
 
 [[package]]
 name = "worldbase-skills"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "anyhow",
  "serde",
@@ -4758,7 +4758,7 @@ dependencies = [
 
 [[package]]
 name = "worldbase-tools"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "anyhow",
  "async-trait",
