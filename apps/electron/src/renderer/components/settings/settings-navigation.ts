@@ -23,6 +23,7 @@ export const settingsGroups = [
   {
     key: 'preferences', icon: 'sparkles',
     pages: [
+      { id: 'tasks', label: 'settings.general.execution.navLabel', icon: 'bell', terms: '任务 执行 任务与权限 通知与权限 通知 任务完成提醒 角标 菜单栏 系统托盘 常驻 后台 快速对话 快捷键 暂停提醒 dock badge tray menu bar quick chat shortcut 子智能体 子任务 协作 分派 并行上限 并发上限 subagents sub-agent delegate parallel concurrency notifications tasks task completion' },
       { id: 'daily-suggestions', label: 'settings.nav.dailySuggestions', icon: 'sparkles', terms: '每日推荐 关闭推荐 建议 探索 首页 新对话 空白页 daily picks suggestions discovery' },
       { id: 'memory', label: 'settings.nav.memory', icon: 'brain', terms: '记忆 语义 向量 索引 整理 memory semantic index embedding' }
     ]
@@ -33,6 +34,7 @@ export const settingsGroups = [
       { id: 'skills', label: 'settings.nav.skills', icon: 'puzzle', terms: '技能 安装技能 导入技能 技能包 文件夹 远程 skill zip folder install mcp' },
       { id: 'plugins', label: 'settings.nav.plugins', icon: 'package', terms: '插件 供应商插件 lua 自定义协议 接口接入 plugin plugins lua provider protocol script' },
       { id: 'mcp', label: 'settings.nav.mcp', icon: 'plug', terms: 'mcp 管理 服务器 工具 资源 提示词 远程技能 server tools resources prompts skills stdio sse' },
+      { id: 'computer-use', label: 'settings.general.execution.computerUseTitle', icon: 'laptop', terms: '授权 电脑操作 电脑使用 操作电脑 录屏 屏幕录制 辅助功能 权限 鼠标 虚拟鼠标 AI 指针 移动轨迹 点击高亮 键盘 computer use desktop control permissions screen recording accessibility mouse AI pointer cursor trail click highlight' },
       { id: 'applications', label: 'settings.nav.applications', icon: 'box', terms: '应用能力 授权 审计 应用权限 application access permissions audit' }
     ]
   },
@@ -65,7 +67,6 @@ export const generalSections = [
   { id: 'font', group: 'display', icon: 'pencil', terms: '聊天字体 换字体 字号 字太小 字太大 字体大小 font size text' },
   { id: 'language', group: 'display', icon: 'globe', terms: '语言 中文 英文 英语 language english chinese locale' },
   { id: 'privacy', group: 'controls', icon: 'shield', terms: '隐私保护 敏感信息 自动脱敏 脱敏开关 脱敏模式 脱敏字段 数据脱敏 最近脱敏 脱敏记录 脱敏历史 privacy recent redactions automatic masking sensitive data pii' },
-  { id: 'execution', group: 'controls', icon: 'bell', terms: '任务 执行 通知与权限 通知 权限 任务完成提醒 角标 菜单栏 系统托盘 常驻 后台 快速对话 快捷键 暂停提醒 dock badge tray menu bar quick chat shortcut 子智能体 子任务 协作 分派 并行上限 并发上限 subagents sub-agent delegate parallel concurrency 授权 电脑操作 电脑使用 操作电脑 录屏 屏幕录制 辅助功能 notifications permissions computer use screen recording accessibility' },
   { id: 'transfer', group: 'application', icon: 'arrow-up-from-line', terms: '配置迁移 导入配置 导出配置 加密 备份 transfer import export backup' },
   { id: 'cli', group: 'application', icon: 'code', terms: '命令行 终端 安装命令行 安装CLI 卸载CLI worldbase CLI TUI PATH command line terminal shell install uninstall' },
   { id: 'about', group: 'application', icon: 'info', terms: '关于与更新 关于和更新 检查更新 版本 下载 升级 开源 更新内容 about & updates check for updates version download github release notes' }
@@ -90,7 +91,7 @@ export function settingsDestination (id: string): SettingsDestination | undefine
   // Keep bookmarks and window requests from before About moved into General.
   if (id === 'about' || id === 'general-about') return { id: 'general', section: 'about' }
   if (showAccountModels && id === 'connect-models') return { id: 'connect', accountTab: 'models' }
-  if (id === 'general-execution') return { id: 'general', section: 'execution' }
+  if (id === 'general-execution') return { id: 'tasks' }
   if (id === 'general-cli') return { id: 'general', section: 'cli' }
   if (isSettingsCategory(id)) return { id }
 }

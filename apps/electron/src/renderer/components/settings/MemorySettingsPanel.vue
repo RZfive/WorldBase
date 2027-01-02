@@ -15,6 +15,7 @@ import MemoryEditorDialog from './MemoryEditorDialog.vue'
 import MemoryModelSettings from './MemoryModelSettings.vue'
 import MemoryOverview from './MemoryOverview.vue'
 import MemoryReflections from './MemoryReflections.vue'
+import MemoryTraceOrganizer from './MemoryTraceOrganizer.vue'
 import MemoryPreferencesSection from './MemoryPreferencesSection.vue'
 
 defineEmits<{ navigate: [id: 'agent-workspace' | 'providers'] }>()
@@ -22,6 +23,8 @@ const { t, locale } = useI18n()
 const tab = ref('entries')
 const modelSettings = ref<InstanceType<typeof MemoryModelSettings>>()
 const compacting = ref(false)
+const canOrganizeTraces = !!window.electronAPI?.organizeMemoryTraces
+const organizing = ref(false)
 const catalog = shallowRef<MemoryEntry[]>([])
 const insights = shallowRef<MemoryLibrary['insights']>([])
 const insightsPartial = ref(false)
@@ -75,7 +78,7 @@ const failed = ref(false)
 let noticeTimer: ReturnType<typeof setTimeout> | undefined
 watch([tab, locale], () => { feedback.value = '' })
 onUnmounted(() => { if (noticeTimer) clearTimeout(noticeTimer) })
-const busy = computed(() => compacting.value || saving.value)
+const busy = computed(() => compacting.value || saving.value || organizing.value)
 const query = ref('')
 const showFilters = ref(false)
 const defaults = { type: '', scope: '', scopeId: '', origin: '', sort: 'pinned' }
@@ -264,7 +267,7 @@ onMounted(() => {
   <UiTabs v-model="tab" class="memory-settings">
     <header class="heading ui-window-drag">
       <h2>{{ t('settings.memory.title') }}</h2>
-      <UiButton v-if="tab !== 'models'" type="button" variant="ghost" size="icon-sm" :disabled="loading || busy"
+      <UiButton v-if="tab !== 'models' && tab !== 'traces'" type="button" variant="ghost" size="icon-sm" :disabled="loading || busy"
         :title="t('settings.memory.refresh')" :aria-label="t('settings.memory.refresh')" @click="loadMemory(); configure()">
         <UiIcon name="refresh" />
       </UiButton>
@@ -274,6 +277,7 @@ onMounted(() => {
       <UiTabsList :aria-label="t('settings.memory.title')">
         <UiTabsTrigger v-if="canSummarize" data-memory-tab="overview" value="overview">{{ t('settings.memory.overview.tab') }}</UiTabsTrigger>
         <UiTabsTrigger data-memory-tab="entries" value="entries">{{ t('settings.memory.entryTitle') }}</UiTabsTrigger>
+        <UiTabsTrigger v-if="canOrganizeTraces" data-memory-tab="traces" value="traces">{{ t('settings.memory.traces.tab') }}</UiTabsTrigger>
         <UiTabsTrigger value="models">{{ t(canConfigure ? 'settings.memory.control.tab' : 'settings.memory.models') }}</UiTabsTrigger>
       </UiTabsList>
       <UiButton v-if="tab !== 'models' && summary" type="button" size="xs" variant="ghost"
@@ -434,10 +438,16 @@ onMounted(() => {
         </UiButton>
       </div>
     </UiTabsContent>
+    <UiTabsContent v-if="canOrganizeTraces" force-mount value="traces" class="catalog">
+      <div class="scroll-area">
+        <MemoryTraceOrganizer :visible="tab === 'traces'" :entries="catalog" :scope-label="scopeLabel" :date-label="formatDate"
+          :busy="compacting || saving || !!editor" @busy="organizing = $event" @refresh="loadMemory()" />
+      </div>
+    </UiTabsContent>
     <UiTabsContent force-mount value="models" class="catalog models">
       <MemoryPreferencesSection v-if="canConfigure" :settings="preferences" :busy="changing || busy" :error="preferenceError"
         @change="configure" @reload="configure()" />
-      <MemoryModelSettings ref="modelSettings" :visible="tab === 'models'" :busy="saving || editor !== undefined"
+      <MemoryModelSettings ref="modelSettings" :visible="tab === 'models'" :busy="saving || organizing || editor !== undefined"
         :provider-paused="!!preferences && (!preferences.useMemory || preferences.searchMode !== 'configured')"
         :eligible="partial || catalog.some(entry => entry.scopeType !== 'user')"
         @busy="compacting = $event" @refresh="loadMemory()" @navigate="$emit('navigate', $event)" />
@@ -518,6 +528,8 @@ dd { color: var(--ui-ink); }
 .more { display: flex; margin: 10px auto; }
 @container memories (max-width: 510px) {
   .navigation { gap: 4px; }
+  .navigation :deep([data-slot=tabs-list]) { flex-wrap: wrap; height: auto; }
+  .navigation :deep([data-slot=tabs-trigger]) { min-height: 30px; padding-inline: 7px; }
   .tools .search { flex-basis: 100%; }
   .kind { display: none; }
   .memory-list { padding: 0 12px; }

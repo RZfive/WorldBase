@@ -7,7 +7,7 @@ use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBe
 use std::collections::HashSet;
 use worldbase_protocol::types::{MemoryLifecycle, WorkspaceMemoryEntry as Entry};
 
-const TOTAL_LIMIT: usize = 8192;
+pub(super) const TOTAL_LIMIT: usize = 8192;
 const SCOPE_LIMIT: usize = 1024;
 const FACT_LIMIT: usize = 256;
 const STEP_LIMIT: usize = 48;
@@ -106,9 +106,10 @@ fn ensure_room(
     new_row: bool,
 ) -> Result<Option<String>> {
     let (count, scoped, observations): (usize, usize, usize) = tx.query_row(
-        "SELECT (SELECT COUNT(*) FROM memory_entries), COUNT(*),
-           COUNT(*) FILTER (WHERE origin='automatic' AND pinned=0 AND memory_type=?3)
-         FROM memory_entries WHERE scope_type=?1 AND scope_id=?2",
+        "SELECT (SELECT COUNT(*) FROM memory_entries WHERE status<>'trace_archived'), COUNT(*),
+           COUNT(*) FILTER (WHERE origin='automatic' AND pinned=0 AND memory_type=?3
+              AND NOT (memory_type='step' AND instr(tags_json,'\"tools\"')>0))
+         FROM memory_entries WHERE scope_type=?1 AND scope_id=?2 AND status<>'trace_archived'",
         params![entry.scope_type, entry.scope_id, entry.memory_type],
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;
@@ -123,23 +124,21 @@ fn ensure_room(
     }
     // Never make a write in one scope (or a noisy tool trace) evict another
     // scope's facts. Prefer stale, weak, unused observations of the same kind.
-    // A compatibility host may still report tool names without proof of
-    // success. These rows must never displace a verified or stated workflow.
-    let trace_only = entry.memory_type == "step" && entry.tags.iter().any(|s| s == "tools");
+    // Historic traces are subject to explicit review. They must neither
+    // consume the verified step quota nor be silently removed to make room.
     let victim: Option<String> = if auto {
         tx.query_row(
             "SELECT id FROM memory_entries WHERE scope_type=?1 AND scope_id=?2 AND memory_type=?3
-                AND origin='automatic' AND pinned=0
+                AND origin='automatic' AND pinned=0 AND status<>'trace_archived'
                 AND COALESCE(fact_key,'') NOT LIKE 'communication:%'
-                AND (?4=0 OR instr(tags_json,'\"tools\"')>0)
+                AND sensitivity='normal' AND NOT (memory_type='step' AND instr(tags_json,'\"tools\"')>0)
              ORDER BY (status='active' AND (expires_at IS NULL OR julianday(expires_at)>julianday('now'))),
-                CASE WHEN memory_type='step' AND instr(tags_json,'\"tools\"')>0 THEN 0
-                     WHEN instr(tags_json,'\"standing-rule\"')>0 THEN 2 ELSE 1 END,
+                CASE WHEN instr(tags_json,'\"standing-rule\"')>0 THEN 2 ELSE 1 END,
                 MIN(5, evidence_count) + importance + confidence
                 - MIN(10, MAX(0, (julianday('now') - julianday(updated_at))/30.0))
                 + CASE WHEN julianday(last_used_at) > julianday('now','-7 days') THEN 0.5 ELSE 0 END,
                 updated_at, rowid LIMIT 1",
-            params![entry.scope_type, entry.scope_id, entry.memory_type, trace_only], |row| row.get(0)
+            params![entry.scope_type, entry.scope_id, entry.memory_type], |row| row.get(0)
         ).optional()?
     } else {
         None
@@ -352,6 +351,12 @@ impl Store {
                 .and_then(|change| change.apply(previous.as_ref()?))
                 .ok_or(consolidation::Retired)?;
         }
+        ensure!(
+            !previous
+                .as_ref()
+                .is_some_and(|row| row.lifecycle.status == "trace_archived"),
+            "memory changed while editing"
+        );
         if let Some(expected) = expected {
             ensure!(
                 previous
@@ -613,7 +618,7 @@ impl Store {
         let now = vector::now_iso();
         for id in ids {
             tx.execute(
-                "UPDATE memory_entries SET last_used_at=?2 WHERE id=?1
+                "UPDATE memory_entries SET last_used_at=?2 WHERE id=?1 AND status='active'
                 AND (last_used_at IS NULL OR julianday(last_used_at)<julianday(?2,'-1 hour'))",
                 params![id, now],
             )?;

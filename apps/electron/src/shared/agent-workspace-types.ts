@@ -409,6 +409,36 @@ export interface MemoryInsight {
   entryIds: string[]
   evidenceCount: number
 }
+export type TraceScope = { scopeType?: 'project' | 'agent'; scopeId?: string }
+export type TraceRequest =
+  | ({ action: 'preview' } & TraceScope)
+  | ({ action: 'apply'; token: string } & TraceScope)
+  | { action: 'history' }
+  | { action: 'inspect'; batchId: string }
+  | { action: 'undo'; batchId: string }
+
+export type TraceReport = {
+  action: TraceRequest['action']
+  token: string
+  scanned: number
+  protected: number
+  duplicates: number
+  archived: number
+  groups: Array<Required<TraceScope> & {
+    format?: 'recent' | 'completed'
+    sequence: string[]
+    count: number
+    observations: number
+    sources: number
+    similar: number
+  }>
+  history: Array<TraceScope & {
+    batchId: string
+    createdAt: string
+    archived: number
+  }>
+}
+
 export type MemoryLibrary = {
   /** Local display labels, omitted by the harness and never stored with the entry. */
   folderNames?: Record<string, string>

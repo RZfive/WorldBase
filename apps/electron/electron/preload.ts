@@ -14,7 +14,7 @@ import { stageChatAttachment, type UploadedAttachmentResult } from '../src/share
 import type { ComputerUsePermissionStatus, ComputerUsePermissionTarget } from '../src/shared/computer-use-permissions.js'
 import type { AIExecutionAuthMode, ConversationMetadataPatch } from '../src/shared/conversation-metadata.js'
 import type { CleanupTarget, ConversationStorageDetails, StorageCleanupResult, StorageUsage } from '../src/shared/storage-management.js'
-import type { ConversationMemoryMode, ConversationMemoryReview, MemoryPreferencesUpdate, MemoryLibrary, MemoryPreferences } from '../src/shared/agent-workspace-types.js'
+import type { TraceRequest, TraceReport, ConversationMemoryMode, ConversationMemoryReview, MemoryPreferencesUpdate, MemoryLibrary, MemoryPreferences } from '../src/shared/agent-workspace-types.js'
 import type { AgentDefinition, AgentGroupDefinition, AgentGroupProgressSnapshot, AgentGroupUserInjection, AgentMemoryScope, AuthRequestPayload, ChannelBinding, ChatStreamResult, ConnectorDefinition, MemoryCompactionResult, MemoryCompactionSettings, MemoryCompactionStatus, MemoryEmbeddingSettings, MemoryIndexStatus, MemoryEntry, MemorySearchScope, MemoryType, RoomMemberMessage, RoomMemberStatus } from '../src/shared/agent-workspace-types.js'
 import type {
   OnlineGroupChangeEvent,
@@ -856,6 +856,7 @@ export interface ElectronAPI extends BrowserControlAPI {
   saveMemoryEmbeddingSettings: (settings: MemoryEmbeddingSettings) => Promise<MemoryEmbeddingSettings>
   getMemoryCompactionSettings: () => Promise<MemoryCompactionSettings>
   saveMemoryCompactionSettings: (settings: MemoryCompactionSettings) => Promise<MemoryCompactionSettings>
+  organizeMemoryTraces: (request: TraceRequest) => Promise<TraceReport>
   compactMemory: () => Promise<MemoryCompactionResult>
   getMemoryCompactionStatus: () => Promise<MemoryCompactionStatus>
   onMemoryCompactionStatusChanged: (callback: (status: MemoryCompactionStatus) => void) => () => void
@@ -1428,6 +1429,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   saveMemoryEmbeddingSettings: (settings: MemoryEmbeddingSettings) => ipcRenderer.invoke('memory:setEmbeddingSettings', settings),
   getMemoryCompactionSettings: () => ipcRenderer.invoke('memory:getCompactionSettings'),
   saveMemoryCompactionSettings: (settings: MemoryCompactionSettings) => ipcRenderer.invoke('memory:setCompactionSettings', settings),
+  organizeMemoryTraces: request => ipcRenderer.invoke('memory:organizeTraces', request),
   compactMemory: () => ipcRenderer.invoke('memory:compact'),
   getMemoryCompactionStatus: () => ipcRenderer.invoke('memory:compactStatus'),
   onMemoryCompactionStatusChanged: (callback: (status: MemoryCompactionStatus) => void) => {

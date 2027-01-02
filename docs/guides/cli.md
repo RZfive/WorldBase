@@ -278,6 +278,28 @@ worldbase resume --last --approval auto -p "按上次计划继续"
 
 对话的只读和关闭模式也会将它排除在其他对话的历史查找之外。要撤销某个推断，可以直接说「请忘记你推断的格式偏好」。在桌面[查看推断及依据](../assets/memory/reflections.png)，可逐项移除。
 
+### 整理旧版常用执行链路
+
+在同一个数据目录里，桌面端「设置 → 记忆 → 整理链路」和终端共用预览、归档历史和撤销。可以在一端归档，在另一端回看或撤销。预览不创建用户资料或修改记忆。首次使用可先运行以下命令。
+
+```sh
+worldbase memory organize preview
+worldbase memory organize preview --project
+worldbase memory organize preview --agent
+```
+
+省略范围时扫描所有项目和助手。要指定某一个项目或助手，在 `--project` 或 `--agent` 后附上 ID。确认范围、分组和待归档记录数后，用同样的范围参数和预览返回的摘要执行。以下示例中的项目 ID、摘要和批次 ID 需要换成实际值。
+
+```sh
+worldbase memory organize preview --project PROJECT_ID --json
+worldbase memory organize apply --project PROJECT_ID --token PREVIEW_TOKEN
+worldbase memory organize history
+worldbase memory organize inspect --batch-id BATCH_ID
+worldbase memory organize undo --batch-id BATCH_ID
+```
+
+每个命令均支持 `--json`。预览摘要只用于核对这一次扫描的内容和范围。预览后更改、置顶或删除了相关记录，应重新预览。撤销会跳过已删除的来源，遇到其他不一致会停止整批恢复。要查找名为 `organize` 的普通记忆，使用 `worldbase memory -- organize`。详见[归档依据与限制](../architecture/local-memory.md#整理旧版常用执行链路)。
+
 ### 继续会话或创建分支
 
 ```sh

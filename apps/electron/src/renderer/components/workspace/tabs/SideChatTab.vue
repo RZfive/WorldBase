@@ -11,19 +11,18 @@ import { getLatestVisibleTodoItems } from '../../chat/panel/message-runtime'
 import { addSelectionQuote } from '../../chat/panel/selection-quote-state'
 import { sharedChatPanelState as shared } from '../../chat/panel/shared-state'
 import { sideChatHostKey, useSideChat } from '../../chat/panel/side-chat-sessions'
-import { computerUsePermissions } from '../../../utils/computer-use-permissions'
 import type { WorkspaceTabInstance } from '../tab-registry'
 
 const props = defineProps<{ tab: WorkspaceTabInstance }>()
 const { t } = useI18n()
 const host = inject(sideChatHostKey)!
 const { currentAssistantName, currentAssistantIcon, toggleSkill, selectAllSkills, clearSkills } = host
-const { activeSkillIds, availableSkills, activeComputerUseConversationId, computerUsePermissionGranted } = shared
+const { activeSkillIds, availableSkills } = shared
 const {
   messages, inputText, focusDraft, filePreview, isLoading, activeStreamSessionId, send, stopCurrentStream,
   editingMessageId, startEditMessage, cancelEditMessage, submitEdit,
   pendingFiles, pendingImages, isUploadingFiles, uploadFeedback, addAttachments, removeFile, removeImage,
-  currentAuthMode, changeAuthMode, computerUseEnabled, toggleComputerUse, computerPermissionDialogOpen,
+  currentAuthMode, changeAuthMode, computerPermissionDialogOpen,
   currentPendingAuthCount, currentPendingAuthRequest, currentPendingSudoPasswordCount, currentSudoPasswordRequest,
   currentAskUserRequests, respondToAskUserRequest, respondToAuthRequest, respondToSudoPasswordRequest
 } = useSideChat(props.tab.id, host)
@@ -81,18 +80,14 @@ function addToContext (text: string) {
         :pending-images="pendingImages" :pending-files="pendingFiles"
         :is-uploading-files="isUploadingFiles" :upload-feedback="uploadFeedback"
         :available-skills="availableSkills" :active-skill-ids="activeSkillIds" :show-skill-picker="showSkillPicker"
-        :computer-use-enabled="computerUseEnabled" :computer-use-permission-granted="computerUsePermissionGranted"
-        :computer-use-pending-grant="!!computerUsePermissions.status.value?.inactive?.length"
-        :computer-use-running="activeComputerUseConversationId === tab.id"
-        :computer-use-in-background="!!activeComputerUseConversationId && activeComputerUseConversationId !== tab.id"
-        @toggle-computer-use="toggleComputerUse" @toggle-skill-picker="showSkillPicker = !showSkillPicker"
+        @toggle-skill-picker="showSkillPicker = !showSkillPicker"
         @select-all-skills="selectAllSkills" @clear-skills="clearSkills" @toggle-skill="toggleSkill"
         @add-attachments="addAttachments" @remove-image="removeImage" @remove-file="removeFile"
         @send="send" @stop="stopCurrentStream()"
       />
     </div>
-    <ComputerUsePermissionDialog v-if="computerPermissionDialogOpen" from-chat
-      @enable="computerUseEnabled = true" @close="computerPermissionDialogOpen = false" />
+    <ComputerUsePermissionDialog v-if="computerPermissionDialogOpen"
+      @close="computerPermissionDialogOpen = false" />
   </section>
 </template>
 

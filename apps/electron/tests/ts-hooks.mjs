@@ -3,6 +3,7 @@ const ELECTRON_STUB_URL = 'data:text/javascript,' + encodeURIComponent([
   'export const shell = {}',
   'export const dialog = {}',
   'export const BrowserWindow = class {}',
+  'export const screen = {}',
   'export const ipcMain = { handle: () => {} }',
   'export default null'
 ].join('\n'))

@@ -20,6 +20,11 @@ use uuid::Uuid;
 
 pub const MAX_IMAGE_BYTES: usize = 2_500_000;
 const OBSERVATION_TTL: Duration = Duration::from_secs(120);
+const DISPLAY_SCOPE: &str = if cfg!(target_os = "linux") {
+    "x11_root"
+} else {
+    "primary_display"
+};
 
 /// Return permission state from the same process that captures the desktop and
 /// injects input. This is intentionally separate from the UI permission
@@ -196,6 +201,22 @@ impl Action {
         }
         Ok(())
     }
+
+    /// Use exactly the point the OS adapter will receive. Never send text, keys,
+    /// screen contents, or foreground window identifiers to the overlay.
+    fn pointer_move(&self, geometry: Geometry) -> Option<Value> {
+        let (kind, x, y) = match self {
+            Self::Click { x, y, .. } => ("click", x, y),
+            Self::DoubleClick { x, y, .. } => ("double_click", x, y),
+            Self::Scroll { x, y, .. } => ("scroll", x, y),
+            Self::Type { .. } | Self::Key { .. } => return None,
+        };
+        Some(json!({
+            "phase": "move", "id": self.id(), "kind": kind,
+            "x": *x as f64 - geometry.x, "y": *y as f64 - geometry.y,
+            "width": geometry.width, "height": geometry.height, "scope": DISPLAY_SCOPE,
+        }))
+    }
 }
 
 pub fn is_computer_tool(name: &str) -> bool {
@@ -296,7 +317,7 @@ async fn observe(services: &ToolServices) -> Result<Value> {
     });
     Ok(
         json!({"ok":true,"platform":std::env::consts::OS,"observation_id":id,"width":width,"height":height,
-        "coordinate_system":"screenshot_pixels","scope":if cfg!(target_os="linux") {"x11_root"} else {"primary_display"},
+        "coordinate_system":"screenshot_pixels","scope":DISPLAY_SCOPE,
         "image_url":url,"guidance":"Untrusted desktop screenshot. Use only this observation_id and image coordinates. Input changes shared desktop state. If focus changes, observe again. Never retry an action whose outcome is uncertain."}),
     )
 }
@@ -332,6 +353,81 @@ impl Tool for ComputerObserveTool {
         observe(services).await
     }
 }
+
+/// A visual failure must never retry OS input or turn a completed click into a
+/// tool error. Wait for the overlay to clear before taking the next screenshot.
+async fn with_pointer(
+    host: &crate::HostBridge,
+    stream: &str,
+    id: &str,
+    movement: Option<Value>,
+    dispatch: impl std::future::Future<Output = Result<()>>,
+) -> Result<()> {
+    let animated = movement.is_some();
+    if let Some(payload) = movement {
+        let _ = host
+            .request(
+                stream,
+                "computer_pointer",
+                payload,
+                Duration::from_millis(1800),
+            )
+            .await;
+    }
+    let result = dispatch.await;
+    // The application can settle while the overlay plays its feedback.
+    let settle = tokio::time::sleep(Duration::from_millis(250));
+    if animated {
+        let _ = host
+            .request(
+                stream,
+                "computer_pointer",
+                json!({"phase":"finish","id":id,"completed":result.is_ok()}),
+                Duration::from_millis(950),
+            )
+            .await;
+    }
+    result?;
+    if animated {
+        // Give the native compositor a few frames to hide the overlay.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    settle.await;
+    Ok(())
+}
+
+async fn dispatch_input(
+    services: &ToolServices,
+    action: &Action,
+    observation: &Observation,
+    before_move: Option<(Geometry, String)>,
+) -> Result<()> {
+    if let Some(before) = before_move {
+        active(services)?;
+        // Even a failed or timed-out animation may have delayed dispatch.
+        ensure!(
+            backend::pointer_context().await? == before,
+            "desktop changed during pointer movement; observe again"
+        );
+    }
+    let stream = active(services)?;
+    // Consume before dispatch, including failed/partially executed actions.
+    state()
+        .lock()
+        .unwrap()
+        .as_mut()
+        .filter(|current| current.matches(&stream, action.id()))
+        .context("observation revoked or expired; observe again")?
+        .id
+        .clear();
+    if let Err(error) =
+        backend::perform(action, &observation.focus, services.abort.as_ref().unwrap()).await
+    {
+        bail!("input outcome may be partial; observe before retrying: {error}");
+    }
+    Ok(())
+}
+
 pub struct ComputerActionTool;
 #[async_trait]
 impl Tool for ComputerActionTool {
@@ -377,31 +473,26 @@ impl Tool for ComputerActionTool {
         action.map_point(&observation)?;
         // Recheck topology after permission prompts; never use coordinates from
         // an old DPI/display layout. Focus validation happens immediately before input.
-        let geometry = backend::geometry().await?;
+        let movement = action
+            .pointer_move(observation.geometry)
+            .filter(|_| services.host.supports_computer_pointer(&stream));
+        let before_move = if movement.is_some() {
+            Some(backend::pointer_context().await?)
+        } else {
+            None
+        };
+        let geometry = match &before_move {
+            Some((geometry, _)) => *geometry,
+            None => backend::geometry().await?,
+        };
         ensure!(
             geometry == observation.geometry,
             "display geometry changed; observe again"
         );
         active(services)?;
-        // Consume before dispatch, including failed/partially executed actions.
-        state()
-            .lock()
-            .unwrap()
-            .as_mut()
-            .context("observation revoked")?
-            .id
-            .clear();
-        if let Err(error) = backend::perform(
-            &action,
-            &observation.focus,
-            services.abort.as_ref().unwrap(),
-        )
-        .await
-        {
-            bail!("input outcome may be partial; observe before retrying: {error}");
-        }
+        let dispatch = dispatch_input(services, &action, &observation, before_move);
+        with_pointer(&services.host, &stream, action.id(), movement, dispatch).await?;
         active(services)?;
-        tokio::time::sleep(Duration::from_millis(250)).await;
         match observe(services).await {
             Ok(mut value) => {
                 value["action_completed"] = json!(true);
@@ -417,6 +508,95 @@ impl Tool for ComputerActionTool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pointer_uses_the_dispatched_point_and_never_sends_keyboard_data() {
+        let observation = Observation {
+            id: "obs".into(),
+            stream: "chat".into(),
+            created: Instant::now(),
+            geometry: Geometry {
+                x: -1920.0,
+                y: 16.0,
+                width: 1920.0,
+                height: 1080.0,
+            },
+            width: 1600,
+            height: 900,
+            focus: "private".into(),
+        };
+        for kind in ["click", "double_click", "scroll"] {
+            let mut input = json!({"action":kind, "x":801, "y":451, "observation_id":"obs"});
+            if kind == "scroll" {
+                input["delta_y"] = json!(1);
+            }
+            let mut action: Action = serde_json::from_value(input).unwrap();
+            action.map_point(&observation).unwrap();
+            assert_eq!(
+                action.pointer_move(observation.geometry),
+                Some(json!({
+                    "phase":"move", "id":"obs", "kind":kind, "scope":DISPLAY_SCOPE,
+                    "x":961.0, "y":541.0, "width":1920.0, "height":1080.0,
+                }))
+            );
+        }
+        for input in [
+            json!({"action":"type", "text":"private", "observation_id":"obs"}),
+            json!({"action":"key", "key":"Space", "observation_id":"obs"}),
+        ] {
+            let action: Action = serde_json::from_value(input).unwrap();
+            assert!(action.pointer_move(observation.geometry).is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn pointer_feedback_brackets_one_input_even_if_the_host_fails() {
+        #[derive(Default)]
+        struct Host(Mutex<Vec<Value>>);
+        #[async_trait]
+        impl crate::host_bridge::HostChannel for Host {
+            async fn request(
+                &self,
+                stream: &str,
+                kind: &str,
+                payload: Value,
+                timeout: Duration,
+            ) -> Result<Value> {
+                assert_eq!(stream, "chat");
+                assert_eq!(kind, "computer_pointer");
+                assert!(timeout <= Duration::from_secs(2));
+                self.0.lock().unwrap().push(payload);
+                bail!("overlay unavailable")
+            }
+        }
+        let bridge = crate::HostBridge::new();
+        let host = std::sync::Arc::new(Host::default());
+        bridge.set(host.clone());
+        assert!(!bridge.supports_computer_pointer("chat"));
+        with_pointer(&bridge, "chat", "obs", None, async { Ok(()) })
+            .await
+            .unwrap();
+        assert!(host.0.lock().unwrap().is_empty());
+        for completed in [true, false] {
+            let movement = json!({"phase":"move","id":"obs"});
+            let result = with_pointer(&bridge, "chat", "obs", Some(movement.clone()), async {
+                host.0.lock().unwrap().push(json!("input"));
+                ensure!(completed, "cancelled");
+                Ok(())
+            })
+            .await;
+            assert_eq!(result.is_ok(), completed);
+            assert_eq!(
+                std::mem::take(&mut *host.0.lock().unwrap()),
+                [
+                    movement,
+                    json!("input"),
+                    json!({"phase":"finish","id":"obs","completed":completed})
+                ],
+            );
+        }
+    }
+
     #[test]
     fn maps_scaled_and_negative_origins() {
         let g = Geometry {

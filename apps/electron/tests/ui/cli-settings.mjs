@@ -5,7 +5,7 @@ import { assertWideSettingsLayout } from './settings-layout.mjs'
 // Exercise General settings and CLI installation. This isolated renderer
 // has no preload and these fakes never touch the user's commands or PATH.
 export async function verifyCliSettings ({ call, evaluate, waitFor, clickElement, capturePolish }) {
-  const sections = ['appearance', 'font', 'language', 'privacy', 'execution', 'transfer', 'cli', 'about']
+  const sections = ['appearance', 'font', 'language', 'privacy', 'transfer', 'cli', 'about']
   const row = id => `document.querySelector('.gs-nav-item[data-section="${id}"]')`
   const search = "document.querySelector('.nav-search input')"
   const panel = "document.querySelector('.cli-panel')"
@@ -253,13 +253,6 @@ export async function verifyCliSettings ({ call, evaluate, waitFor, clickElement
   await waitFor(panel + ".innerText.includes('Install WorldBase CLI')")
   for (const width of [430, 620, 922, 1000, 1070, 1132, 1200]) await fit(width)
   await fit(430, 520)
-  await click(row('execution'))
-  await expanded('execution')
-  await waitFor("document.querySelector('.gs-subagents')")
-  assert.ok(await evaluate(row('cli') + ".getBoundingClientRect().top >= document.querySelector('.gs-nav-list').getBoundingClientRect().bottom"),
-    'expanded task settings push later controls below the fold')
-  await click(row('cli'))
-  await expanded('cli')
   await status('external')
   await waitFor(visible(row('cli')))
   await click(row('cli'))

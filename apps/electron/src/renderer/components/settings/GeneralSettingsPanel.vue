@@ -1,14 +1,8 @@
 <script setup lang="ts">
-import { DEFAULT_AI_EXECUTION_PREFERENCES } from '../../../shared/ai-execution-preferences.js'
-import { MAX_SUBAGENT_PARALLELISM, SUBAGENT_MODES, normalizeSubagentOptions, type SubagentOptions } from '../../../shared/subagents.js'
-import NumberStepper from '../ui/number-stepper/NumberStepper.vue'
-import UiNativeSelect from '../ui/native-select/NativeSelect.vue'
-import { ChevronDown } from '@lucide/vue'
 import UiPageTeleport from '../ui/PageTeleport.vue'
 import UiIcon from '../ui/icon/UiIcon.vue'
 import UiBadge from "../ui/badge/Badge.vue";
 import RecentRedactions from "./RecentRedactions.vue";
-import DesktopNotificationSettings from "./DesktopNotificationSettings.vue";
 import { usePageInteraction } from "../ui/page-interaction";
 import type { PrivacyRedaction } from "../../../shared/privacy-redaction";
 import UiSwitch from "../ui/switch/Switch.vue";
@@ -16,12 +10,6 @@ import UiButton from "../ui/button/Button.vue";
 import UiInput from "../ui/input/Input.vue";
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { computerUsePermissions as permissionState } from "../../utils/computer-use-permissions";
-import ComputerUsePermissionDialog from "../ComputerUsePermissionDialog.vue";
-import {
-  loadAIExecutionPreferences,
-  persistAIExecutionPreferences,
-} from "../../utils/ai-execution-preferences";
 import { THEME_PALETTES, type ThemePalette } from "../../../shared/theme-palette.js";
 import {
   type ThemePreference,
@@ -130,13 +118,9 @@ const pageInteractive = usePageInteraction();
 const cliInstaller = useCliInstall();
 const redaction = ref<PrivacyRedaction | null>(null);
 const redactionBusy = ref(false);
-const executionPreferences = ref<AIExecutionPreferences>(DEFAULT_AI_EXECUTION_PREFERENCES);
-const subagents = computed(() => executionPreferences.value.subagents);
-const showParallelLimit = ref(false);
 const savingTheme = ref(false);
 const savingPalette = ref(false);
 const savingLanguage = ref(false);
-const savingExecution = ref(false);
 const savingFont = ref(false);
 const exporting = ref(false);
 const importing = ref(false);
@@ -220,9 +204,6 @@ const sectionSummaries = computed<Record<GeneralSectionId, string>>(() => ({
   privacy: redaction.value
     ? t(redaction.value.enabled ? "settings.general.privacy.summaryOn" : "settings.general.privacy.summaryOff")
     : t(redactionBusy.value ? "common.loading" : "settings.general.privacy.unavailable"),
-  execution: executionPreferences.value.notifyOnTaskComplete
-    ? t("settings.general.execution.summaryOn")
-    : t("settings.general.execution.summaryOff"),
   transfer: exporting.value
     ? t("settings.general.transfer.summaryExporting")
     : importing.value
@@ -239,7 +220,6 @@ watch(() => props.section, (section) => {
 });
 watch(activeSectionId, () => {
   closeFontDropdown();
-  computerPermissionDialogOpen.value = false;
 });
 
 function sectionHint(id: GeneralSectionId) {
@@ -277,8 +257,6 @@ async function loadSettings() {
   } catch {
     themePreference.value = "system";
   }
-
-  executionPreferences.value = await loadAIExecutionPreferences();
 
   languagePreference.value = await loadLocalePreference();
 
@@ -556,43 +534,6 @@ async function savePrivacyRedaction(enabled: boolean) {
   }
 }
 
-async function saveExecutionPreferences(patch: Partial<AIExecutionPreferences>) {
-  if (savingExecution.value) return;
-
-  const previous = executionPreferences.value;
-  executionPreferences.value = { ...previous, ...patch };
-
-  savingExecution.value = true;
-  feedback.value = "";
-
-  try {
-    await persistAIExecutionPreferences(executionPreferences.value);
-    setFeedback(t("common.saved"));
-  } catch (err) {
-    executionPreferences.value = previous;
-    setFeedback(t("common.saveFailed", { message: (err as Error).message }));
-  } finally {
-    savingExecution.value = false;
-  }
-}
-
-function saveSubagents(patch: Partial<SubagentOptions>) {
-  const next = normalizeSubagentOptions({ ...subagents.value, ...patch });
-  if (next.mode === subagents.value.mode && next.maxParallel === subagents.value.maxParallel &&
-    next.sharedMaxParallel === subagents.value.sharedMaxParallel) return;
-  return saveExecutionPreferences({ subagents: next });
-}
-
-function saveTaskNotificationPreference(notifyOnTaskComplete: boolean) {
-  return saveExecutionPreferences({ notifyOnTaskComplete });
-}
-
-function toggleTaskNotificationPreference() {
-  void saveTaskNotificationPreference(
-    !executionPreferences.value.notifyOnTaskComplete,
-  );
-}
-
 async function exportConfig() {
   if (
     !window.electronAPI?.exportAppConfig ||
@@ -677,10 +618,6 @@ onUnmounted(() => {
   window.removeEventListener("resize", handleFontReposition);
   window.removeEventListener("scroll", handleFontReposition, true);
 });
-
-// Opening General/Appearance must not run synchronous macOS TCC probes.
-const { status: computerUsePermissions, grantedCount } = permissionState;
-const computerPermissionDialogOpen = ref(false);
 
 function handleFontReposition() {
   if (fontDropdownOpen.value) updateFontPanelPosition();
@@ -950,99 +887,6 @@ function handleFontReposition() {
         <RecentRedactions
           v-if="redaction?.enabled && !redactionBusy && activeSectionId === 'privacy' && pageInteractive"
         />
-      </div>
-      <div v-else-if="activeSectionId === 'execution'" class="gs-detail-shell">
-        <p class="gs-detail-desc">{{ $t("settings.general.execution.description") }}</p>
-          <section class="gs-control-card gs-subagents">
-            <div class="gs-control-copy">
-              <span class="gs-control-title">{{ $t('settings.general.execution.subagents') }}</span>
-              <p class="gs-control-hint">{{ $t('settings.general.execution.hints.' + subagents.mode) }}</p>
-              <UiButton v-if="subagents.mode !== 'off'" variant="ghost" size="xs" type="button"
-                class="gs-limit-disclosure" :aria-expanded="showParallelLimit" @click="showParallelLimit = !showParallelLimit">
-                {{ $t('settings.general.execution.limitCount', { count: subagents.maxParallel }) }}
-                <span v-if="subagents.sharedMaxParallel">· {{ $t('team.sharedBrief', { n: subagents.sharedMaxParallel }) }}</span>
-                <ChevronDown aria-hidden="true" />
-              </UiButton>
-            </div>
-            <UiNativeSelect as-child>
-              <select class="gs-subagent-mode" :aria-label="$t('settings.general.execution.subagents')"
-                :disabled="savingExecution" :value="subagents.mode"
-                @change="saveSubagents({ mode: ($event.target as HTMLSelectElement).value as SubagentOptions['mode'] })">
-                <option v-for="mode in SUBAGENT_MODES" :key="mode" :value="mode">
-                  {{ $t('settings.general.execution.modes.' + mode) }}
-                </option>
-              </select>
-            </UiNativeSelect>
-            <div v-if="showParallelLimit && subagents.mode !== 'off'" class="gs-subagent-limit">
-              <div class="gs-control-copy">
-                <span class="gs-control-title">{{ $t('settings.general.execution.limit') }}</span>
-                <p class="gs-control-hint">{{ $t('settings.general.execution.limitHint') }}</p>
-              </div>
-              <NumberStepper editable :model-value="subagents.maxParallel" :max="MAX_SUBAGENT_PARALLELISM"
-                :disabled="savingExecution" :label="$t('settings.general.execution.limit')"
-                :decrease-label="$t('settings.general.execution.decrease')" :increase-label="$t('settings.general.execution.increase')"
-                @update:model-value="saveSubagents({ maxParallel: $event })" />
-            </div>
-            <div v-if="showParallelLimit && subagents.mode !== 'off'" class="gs-subagent-limit gs-shared-limit">
-              <div class="gs-control-copy">
-                <span class="gs-control-title">{{ $t('team.sharedLimit') }}</span>
-                <p class="gs-control-hint">{{ $t('team.sharedHint') }}</p>
-              </div>
-              <div class="flex shrink-0 items-center gap-3">
-                <NumberStepper v-if="subagents.sharedMaxParallel" editable :model-value="subagents.sharedMaxParallel"
-                  :max="MAX_SUBAGENT_PARALLELISM" :disabled="savingExecution" :label="$t('team.sharedLimit')"
-                  :decrease-label="$t('settings.general.execution.decrease')" :increase-label="$t('settings.general.execution.increase')"
-                  @update:model-value="saveSubagents({ sharedMaxParallel: $event })" />
-                <UiSwitch :model-value="!!subagents.sharedMaxParallel" :disabled="savingExecution"
-                  :aria-label="$t('team.sharedLimit')" @update:model-value="saveSubagents({ sharedMaxParallel: $event ? subagents.maxParallel : undefined })" />
-              </div>
-            </div>
-          </section>
-          <section class="gs-control-card">
-            <div class="gs-control-copy">
-              <span class="gs-control-title">{{
-                $t("settings.general.execution.notifyTitle")
-              }}</span>
-              <p class="gs-control-hint">
-                {{ $t("settings.general.execution.notifyHint") }}
-              </p>
-            </div>
-            <UiSwitch
-              :disabled="savingExecution"
-              :model-value="executionPreferences.notifyOnTaskComplete"
-              :aria-label="
-                executionPreferences.notifyOnTaskComplete
-                  ? $t('settings.general.execution.notifyOff')
-                  : $t('settings.general.execution.notifyOn')
-              "
-              @update:model-value="toggleTaskNotificationPreference"
-            />
-          </section>
-
-          <DesktopNotificationSettings />
-
-          <section class="gs-control-card">
-            <div class="gs-control-copy">
-              <span class="gs-control-title">{{
-                $t("settings.general.execution.computerUseTitle")
-              }}</span>
-              <p class="gs-control-hint">
-                {{ $t("settings.general.execution.computerUseHint") }}
-              </p>
-              <span v-if="computerUsePermissions?.platform === 'darwin'" class="gs-permission-status"
-                :class="{ granted: computerUsePermissions.granted }" role="status">
-                {{ computerUsePermissions.inactive?.length ? $t("computerPermissions.inactive") : $t("computerPermissions.progress", { count: grantedCount }) }}
-              </span>
-            </div>
-            <UiButton v-if="!computerUsePermissions || computerUsePermissions.platform === 'darwin'"
-              variant="secondary" size="sm" type="button" class="gs-permission-btn" aria-haspopup="dialog"
-              @click="computerPermissionDialogOpen = true"
-            >
-              {{ $t(computerUsePermissions?.granted === false && !computerUsePermissions.inactive?.length ? 'settings.general.execution.computerUseGrant' : 'computerPermissions.manage') }}
-            </UiButton>
-            <span v-else class="gs-permission-status granted">{{ $t('settings.general.execution.computerUseGranted') }}</span>
-            <ComputerUsePermissionDialog v-if="computerPermissionDialogOpen" @close="computerPermissionDialogOpen = false" />
-          </section>
       </div>
       <div v-else-if="activeSectionId === 'language'" class="gs-detail-shell">
         <p class="gs-detail-desc">{{ $t("settings.general.language.description") }}</p>
@@ -1400,35 +1244,6 @@ function handleFontReposition() {
   gap: 16px;
 }
 
-.gs-control-card.gs-subagents {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) max-content;
-  row-gap: 12px;
-}
-.gs-limit-disclosure {
-  color: var(--ui-accent-ink);
-  justify-self: start;
-  align-self: flex-start;
-  padding: 2px 6px;
-  height: auto;
-  margin-left: -6px;
-}
-.gs-limit-disclosure:has(span) { flex-wrap:wrap; justify-content:flex-start; white-space:normal; }
-.gs-limit-disclosure[aria-expanded=true] svg { transform: rotate(180deg); }
-.gs-subagent-limit {
-  grid-column: 1 / -1;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  padding-top: 14px;
-  border-top: 1px solid var(--ui-stroke);
-}
-@container general (max-width: 460px) {
-  .gs-control-card.gs-subagents { grid-template-columns: minmax(0, 1fr); }
-  .gs-subagent-limit { flex-wrap: wrap; }
-}
-
 .gs-control-copy {
   min-width: 0;
   display: flex;
@@ -1445,10 +1260,6 @@ function handleFontReposition() {
 .gs-permission-status {
   @apply text-ui-caption;
   color: var(--app-warning);
-}
-
-.gs-permission-status.granted {
-  color: var(--ui-online-badge-text);
 }
 
 .gs-redaction-fields {
@@ -1732,14 +1543,9 @@ function handleFontReposition() {
     align-self: start;
   }
 
-  .gs-font-family-card,
-  .gs-control-card:has(.gs-permission-btn) {
+  .gs-font-family-card {
     flex-direction: column;
     align-items: stretch;
-  }
-
-  .gs-permission-btn {
-    align-self: start;
   }
 
   .gs-font-picker {

@@ -19,6 +19,8 @@ import MemorySettingsPanel from './MemorySettingsPanel.vue'
 import ProviderPanel from './ProviderPanel.vue'
 import DatabaseViewer from './DatabaseViewer.vue'
 import DailySuggestionsPanel from './DailySuggestionsPanel.vue'
+import TaskSettingsPanel from './TaskSettingsPanel.vue'
+import ComputerUseSettingsPanel from './ComputerUseSettingsPanel.vue'
 import GeneralSettingsPanel from './GeneralSettingsPanel.vue'
 import LogCenterPanel from './LogCenterPanel.vue'
 import MCPSettingsPanel from './MCPSettingsPanel.vue'
@@ -84,7 +86,7 @@ function navigate ({ id, section, accountTab: tab }: SettingsDestination, fromSe
   if (id !== 'mcp') initialServerId.value = ''
   activeCategoryId.value = id
   if (id === 'connect') accountTab.value = tab || 'devices'
-  if (id === 'general') generalSection.value = section
+  generalSection.value = id === 'general' ? section : undefined
   menuOpen.value = false
   nav.value?.revealCurrent()
   if (fromSearch && !compact.value) void nextTick(() => content.value?.focus({ preventScroll: true }))
@@ -149,6 +151,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onSearchShortcut, tr
     <div ref="content" class="cat-content" role="region" tabindex="-1" :aria-label="$t(activePage.label)" :data-page="activeCategoryId">
       <GeneralSettingsPanel v-if="activeCategoryId === 'general'" class="settings-page" :section="generalSection"
         @section-change="generalSection = $event" @open-web-link="emit('openWebLink', $event)" />
+      <TaskSettingsPanel v-else-if="activeCategoryId === 'tasks'" class="settings-page" />
+      <ComputerUseSettingsPanel v-else-if="activeCategoryId === 'computer-use'" class="settings-page" />
       <ConnectPanel v-else-if="activeCategoryId === 'connect' && pageInteractive" standalone v-model:tab="accountTab" />
       <ProviderPanel
         v-else-if="activeCategoryId === 'providers'"

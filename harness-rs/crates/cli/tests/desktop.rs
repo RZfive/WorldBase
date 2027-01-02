@@ -495,3 +495,82 @@ fn default_memory_respects_explicit_opt_out_read_only_and_history_grants() {
         assert!(!out.status.success());
     }
 }
+
+#[test]
+fn trace_preview_uses_the_shared_desktop_profile_without_modifying_memories() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    let desktop = data_dir(home);
+    let empty = invoke(cli(home).args(["memory", "organize", "preview"]));
+    assert!(empty.contains("未写入") && !desktop.exists());
+    let store = Store::open(&desktop.join("app.sqlite")).unwrap();
+    let manual = store
+        .save_workspace_memory(
+            &serde_json::from_value(json!({
+                "scopeType":"project","scopeId":"demo","memoryType":"step",
+                "title":"常用执行链路","summary":"已完成的工具顺序: read_file -> apply_patch",
+                "tags":["workflow","tools"],"details":"手动写入"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    drop(store);
+    let path = desktop.join("agent-memory/memory.sqlite");
+    let before = fs::read(&path).unwrap();
+    let preview = |extra: &[&str]| -> Value {
+        serde_json::from_str(&invoke(
+            cli(home)
+                .args(["memory", "organize", "preview", "--json"])
+                .args(extra),
+        ))
+        .unwrap()
+    };
+    let plan = preview(&["--project", "demo"]);
+    assert_eq!(plan["protected"], 1);
+    assert_eq!(plan["archived"], 0);
+    assert_eq!(plan["groups"], json!([]));
+    assert_eq!(preview(&["--agent"])["scanned"], 0);
+    assert_eq!(preview(&["--project", "other"])["scanned"], 0);
+    assert_eq!(preview(&["--project", "demo"]), plan);
+    let history: Value = serde_json::from_str(&invoke(
+        cli(home).args(["memory", "organize", "history", "--json"]),
+    ))
+    .unwrap();
+    assert_eq!(history["history"], json!([]));
+    assert_eq!(before, fs::read(&path).unwrap());
+    let token = plan["token"].as_str().unwrap();
+    assert_eq!(token.len(), 64);
+    let wrong_scope = cli(home)
+        .args([
+            "memory", "organize", "apply", "--agent", "demo", "--token", token,
+        ])
+        .output()
+        .unwrap();
+    assert!(!wrong_scope.status.success());
+    assert!(String::from_utf8_lossy(&wrong_scope.stderr).contains("trace_preview_changed"));
+    let noop: Value = serde_json::from_str(&invoke(cli(home).args([
+        "memory",
+        "organize",
+        "apply",
+        "--project",
+        "demo",
+        "--token",
+        token,
+        "--json",
+    ])))
+    .unwrap();
+    assert_eq!(noop["archived"], 0);
+    assert_eq!(noop["history"], json!([]));
+    let listed: Value = serde_json::from_str(&invoke(cli(home).args([
+        "memory",
+        "常用执行链路",
+        "--json",
+    ])))
+    .unwrap();
+    assert_eq!(listed[0]["id"], manual.id);
+    let escaped: Value = serde_json::from_str(&invoke(
+        cli(home).args(["memory", "--json", "--", "organize"]),
+    ))
+    .unwrap();
+    assert!(escaped.is_array());
+}

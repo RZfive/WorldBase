@@ -348,7 +348,6 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
     if (activeComputerUseConversationId.value === convId) {
       // Revoke the pending dispatch synchronously even if workspace context is still loading.
       activeComputerUseConversationId.value = null
-      if (convId === currentConversationId.value) computerUseEnabled.value = false
     }
     try {
       await window.electronAPI.stopChatStream(sessionId)
@@ -405,7 +404,8 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
     const documentPaths = surface.documents
       ? documentPathsForTurn(prepared ? [] : pendingFiles.value, surface.documents.documents) : []
     // Opt-in is captured at submit time. Later toggles cannot upgrade a pending turn.
-    const useComputer = !handoff && computerUseEnabled.value
+    const useComputer = !handoff && !selectedGroupId.value && !selectedChannelBindingId.value &&
+      !activeComputerUseConversationId.value && computerUseEnabled.value
     const draft = useComputer && !prepared
       ? { text: inputText.value, images: [...pendingImages.value], files: [...pendingFiles.value] }
       : null

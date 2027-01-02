@@ -179,6 +179,53 @@ async function configureIndex ({ endpoint, allow, mode }) {
   return { allow, mode, indexed: status?.documents.indexed || 0, generation: status?.generation.id }
 }
 
+// Exercise the production settings surface in this disposable, isolated
+// profile only. Never allow arbitrary JS or a confirmation outside the
+// trace panel through the test channel.
+async function traces (action) {
+  if (action === 'close') {
+    const loaded = once(win.webContents, 'did-finish-load')
+    win.reload()
+    await loaded
+    await until(() => check('!!document.querySelector(".conv-group-add-btn")'), 'return to project')
+    return true
+  }
+  if (action === 'list') return (await api('listMemory', { limit: 512 })).map(e => e.id).sort()
+  if (action === 'preview') return api('organizeMemoryTraces', { action })
+  const has = selector => check('!!document.querySelector(' + JSON.stringify(selector) + ')')
+  const click = async selector => {
+    await until(() => has(selector), selector, 12)
+    await check('document.querySelector(' + JSON.stringify(selector) + ').click()')
+  }
+  if (action === 'open') {
+    if (!(await has('.thread-memory-trigger'))) await click('.conv-group-add-btn')
+    await until(() => has('.thread-memory-trigger'), 'thread controls', 10)
+    await click('.thread-memory-trigger')
+    await click('[data-memory-manage]')
+    await until(() => has('[data-memory-tab=traces]'), 'trace tab', 12)
+    await check('document.querySelector("[data-memory-tab=traces]").dispatchEvent(new MouseEvent("mousedown",{bubbles:true,button:0}))')
+  } else if (action === 'apply' || action === 'undo' || action === 'cancel') {
+    const selector = '[data-trace=' + (action === 'undo' ? 'undo' : 'apply') + ']:not(:disabled)'
+    await until(() => has(selector), selector, 12)
+    assert.equal(await check('(() => { const ask = window.confirm; let asked = false; try {' +
+      'window.confirm = () => { asked = true; return ' + (action !== 'cancel') + ' };' +
+      'document.querySelector(' + JSON.stringify(selector) + ').click(); return asked' +
+      '} finally { window.confirm = ask } })()'), true)
+    if (action !== 'cancel') await until(() => has('.trace-organizer .done, .trace-organizer .issue'), action, 12)
+  } else if (action === 'inspect') {
+    await click('[data-trace=inspect]:not(:disabled)')
+    await until(() => has('.trace-inspection .trace-group, .trace-organizer .issue'), action, 12)
+  } else if (action === 'refresh') {
+    await click('[data-trace=preview]:not(:disabled)')
+  } else throw new Error('Unknown trace test action')
+  await until(() => has('.trace-organizer[aria-busy=false] .trace-preview, .trace-organizer .issue'), 'trace report', 12)
+  return check('({error: document.querySelector(".trace-organizer .issue")?.innerText || "", ' +
+    'history: document.querySelectorAll(".trace-organizer .trace-batch").length, ' +
+    'archive: document.querySelectorAll(".trace-inspection .trace-group").length, ' +
+    'stats: [...document.querySelectorAll(".trace-preview dd")].map(el => Number(el.innerText))})')
+}
+
+
 async function run () {
   await open()
   for (let i = 0; ; i++) {
@@ -186,7 +233,9 @@ async function run () {
     await until(() => fs.existsSync(source), 'next command', 1200)
     const message = JSON.parse(fs.readFileSync(source, 'utf8'))
     if (message.stop) break
-    if (message.vector) {
+    if (message.traces) {
+      emit('reply-' + i + '.json', await traces(message.traces))
+    } else if (message.vector) {
       emit('reply-' + i + '.json', await configureIndex(message.vector))
     } else if (message.preferences) {
       for (const [key, value] of Object.entries(message.preferences)) {

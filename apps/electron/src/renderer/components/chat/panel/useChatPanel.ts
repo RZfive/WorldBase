@@ -79,7 +79,6 @@ export function useChatPanel (props: ChatPanelProps, bindings: UseChatPanelBindi
     selectedChannelBindingId,
     showSkillPicker,
     computerUseEnabled,
-    computerUsePermissionGranted,
     activeComputerUseConversationId,
     syncingProviderOptions
   } = sharedChatPanelState
@@ -835,20 +834,16 @@ export function useChatPanel (props: ChatPanelProps, bindings: UseChatPanelBindi
   })
 
   let disposed = false
-  let togglingComputerUse = false
   const computerPermissionDialogOpen = ref(false)
   const backgroundComputerUseId = computed(() => activeComputerUseConversationId.value !== currentConversationId.value
     ? activeComputerUseConversationId.value : null)
 
-  // A draft receiving its first id is not navigation. Other conversations must opt in separately.
   watch(navigationVersion, () => {
-    computerUseEnabled.value = !!activeComputerUseConversationId.value && !backgroundComputerUseId.value
     computerPermissionDialogOpen.value = false
   })
   watch(() => props.visible, () => { computerPermissionDialogOpen.value = false })
-  watch(computerUsePermissions.granted, granted => {
-    if (granted) return
-    computerUseEnabled.value = false
+  watch([computerUseEnabled, computerUsePermissions.granted], ([enabled, granted]) => {
+    if (enabled && granted !== false) return
     if (activeComputerUseConversationId.value) void stopCurrentStream(activeComputerUseConversationId.value)
   }, { flush: 'sync' })
 
@@ -867,32 +862,11 @@ export function useChatPanel (props: ChatPanelProps, bindings: UseChatPanelBindi
     const conversation = currentConversationId.value
     const stillHere = () => !disposed && version === navigationVersion.value &&
       conversation === currentConversationId.value && props.visible !== false
-    const cached = await computerUsePermissions.initialize()
-    if (!stillHere() || backgroundComputerUseId.value) return false
-    // Recheck an existing grant before enabling and before sending an opted-in turn.
-    const status = cached?.granted && cached.platform === 'darwin'
-      ? await computerUsePermissions.refresh()
-      : cached
+    const status = await computerUsePermissions.refresh()
     if (!stillHere() || backgroundComputerUseId.value) return false
     if (status?.granted) return true
     dialog.value = true
     return false
-  }
-
-  async function toggleComputerUse (): Promise<void> {
-    if (computerUseEnabled.value) {
-      computerUseEnabled.value = false
-      const running = activeComputerUseConversationId.value
-      if (running && running === currentConversationId.value) await stopCurrentStream(running)
-      return
-    }
-    if (togglingComputerUse || computerPermissionDialogOpen.value || backgroundComputerUseId.value) return
-    togglingComputerUse = true
-    try {
-      if (await verifyComputerUse()) computerUseEnabled.value = true
-    } finally {
-      togglingComputerUse = false
-    }
   }
 
   return {
@@ -981,10 +955,7 @@ export function useChatPanel (props: ChatPanelProps, bindings: UseChatPanelBindi
     pendingFiles,
     pendingImages,
     computerUseEnabled,
-    computerUsePermissionGranted,
     computerPermissionDialogOpen,
-    computerUsePendingGrant: computed(() => !!computerUsePermissions.status.value?.inactive?.length),
-    activeComputerUseConversationId,
     backgroundComputerUseId,
     providers,
     providersConfig,
@@ -1030,7 +1001,6 @@ export function useChatPanel (props: ChatPanelProps, bindings: UseChatPanelBindi
     startEditUserMessage: startEditMessage,
     stopCurrentStream,
     retryLastUserMessage,
-    toggleComputerUse,
     toggleSkill,
     clearSkills,
     updateFolderWorkspaceState,

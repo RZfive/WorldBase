@@ -1447,14 +1447,110 @@ test('Rust-native dynamic MCP permission requests are answered through the Elect
   ])
 })
 
-function permissionClient (onPermissionRequest) {
-  const client = new RustHarnessClient({ workspace: process.cwd(), dataDir: os.tmpdir(), onEvent: () => {}, onPermissionRequest })
+function permissionClient (onPermissionRequest, onComputerPointer) {
+  const client = new RustHarnessClient({ workspace: process.cwd(), dataDir: os.tmpdir(), onEvent: () => {}, onPermissionRequest, onComputerPointer })
   client.start = async () => {}
   client.syncSettings = async () => {}
   client.ensureConversation = async () => {}
   client.request = async (_method, { conversationId }) => ({ streamId: conversationId })
   return client
 }
+
+function pointerRequest (streamId, requestId, phase = 'move') {
+  const payload = phase === 'move'
+    ? { phase, id: 'action-1', kind: 'click', x: 45, y: 80, width: 640, height: 480, scope: 'primary_display' }
+    : { phase, id: 'action-1', completed: true }
+  return { streamId, kind: 'host_request', requestId, requestKind: 'computer_pointer', payload }
+}
+
+test('computer pointer waits for the host animation and keeps coordinates out of chat events', async () => {
+  const animation = Promise.withResolvers()
+  const moves = []
+  const replies = []
+  const events = []
+  const client = permissionClient(undefined, async (streamId, payload) => {
+    moves.push([streamId, payload])
+    if (payload.phase === 'move') await animation.promise
+    return { shown: true }
+  })
+  const move = pointerRequest('root', 'move')
+  const finish = pointerRequest('root', 'finish', 'finish')
+  client.respondHost = async (id, result) => replies.push([id, result])
+  client.request = async (method, params) => {
+    assert.equal(method, 'chat.send')
+    assert.equal(params.computerUseEnabled, true)
+    client.handleEvent(move) // The first frame can precede the chat.send reply.
+    return { streamId: 'root' }
+  }
+  await client.chatStream('s', 'chat', 'click', { computerUseEnabled: true }, frame => events.push(frame))
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(moves, [['root', move.payload]])
+  assert.deepEqual(replies, [])
+  animation.resolve()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(replies, [['move', { shown: true }]])
+  client.handleEvent(finish)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(moves, [['root', move.payload], ['root', finish.payload]])
+  assert.deepEqual(replies, [['move', { shown: true }], ['finish', { shown: true }]])
+  assert.deepEqual(events, [])
+  client.dispose()
+})
+
+test('computer pointer only accepts requests from the opted-in active root stream', async () => {
+  const moves = []
+  const replies = []
+  const client = permissionClient(undefined, async streamId => {
+    moves.push(streamId)
+    return { shown: true }
+  })
+  client.respondHost = async (id, result) => replies.push([id, result])
+  await client.chatStream('s1', 'root', 'click', { computerUseEnabled: true })
+  await client.chatStream('s2', 'other', 'hello', { computerUseEnabled: false })
+  await client.chatStream('s3', 'default', 'hello', {})
+  client.handleEvent(pointerRequest('other', 'disabled'))
+  client.handleEvent(pointerRequest('default', 'unset'))
+  client.handleEvent(pointerRequest('root:subagent:1:' + 'a'.repeat(32), 'child'))
+  client.handleEvent(pointerRequest('unknown', 'unbound'))
+  client.callRunning = async () => ({ aborted: 1 })
+  await client.stopSession('s1')
+  client.handleEvent(pointerRequest('root', 'stopped'))
+  client.handleEvent({ streamId: 'root', kind: 'done' })
+  client.handleEvent(pointerRequest('root', 'late'))
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(moves, [])
+  assert.deepEqual(replies, ['disabled', 'unset', 'child', 'unbound', 'stopped', 'late'].map(id => [id, { shown: false }]))
+  client.dispose()
+})
+
+test('computer pointer cancels in-flight movement on abort, stop, terminal frames and harness shutdown', async () => {
+  for (const end of ['abort', 'stop', 'done', 'error', 'dispose', 'exit']) {
+    const parent = new AbortController()
+    const replies = []
+    let lifetime
+    const client = permissionClient(undefined, async (_stream, _payload, signal) => {
+      lifetime = signal
+      await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }))
+      return { shown: false }
+    })
+    client.respondHost = async (id, result) => replies.push([id, result])
+    client.callRunning = async () => ({ aborted: 1 })
+    await client.chatStream('s', 'chat', 'click', {
+      hostConversationId: 'chat', computerUseEnabled: true, abortSignal: parent.signal
+    })
+    client.handleEvent(pointerRequest('chat', 'move'))
+    assert.equal(lifetime?.aborted, false, end)
+    if (end === 'abort') parent.abort()
+    else if (end === 'stop') await client.stopSession('s')
+    else if (end === 'dispose') client.dispose()
+    else if (end === 'exit') client.handleExit(new Error('exited'))
+    else client.handleEvent({ streamId: 'chat', kind: end })
+    assert.equal(lifetime.aborted, true, end)
+    await new Promise(resolve => setImmediate(resolve))
+    assert.deepEqual(replies, [['move', { shown: false }]], end)
+    client.dispose()
+  }
+})
 
 test('only negotiated local root calls move host prompts to the Rust approval chain', async () => {
   const calls = []

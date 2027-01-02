@@ -16,7 +16,7 @@ test('four direct links and five expandable groups retain every original setting
   assert.equal(expandableGroups.length, 5)
   const ids = settingsPages.map(page => page.id)
   assert.deepEqual(ids.sort(), [
-    'connect', 'general', 'daily-suggestions', 'providers', 'agent-workspace', 'memory', 'skills', 'plugins', 'mcp', 'applications',
+    'connect', 'general', 'tasks', 'computer-use', 'daily-suggestions', 'providers', 'agent-workspace', 'memory', 'skills', 'plugins', 'mcp', 'applications',
     'group-chats', 'im-bindings', 'usage', 'storage', 'database', 'logs', 'processes',
   ].sort())
   assert.equal(isSettingsCategory('other'), false)
@@ -39,8 +39,9 @@ test('search understands tasks, words from either locale, and deep links into ge
     数据库管理: 'database', 轻应用数据: 'database', 'app.sqlite': 'database', lightapp_bundles: 'database',
     调大字体: 'general-font', 'font size': 'general-font', 字太小: 'general-font', 切换语言: 'general-language',
     我想画图: 'providers', 图生视频: 'providers', 'ai model': 'providers', 如何切换到深色模式: 'general-appearance',
-    子智能体: 'general-execution', 并行上限: 'general-execution', 'Subagents': 'general-execution',
-    屏幕录制: 'general-execution', 关闭通知: 'general-execution', 'Dark mode': 'general-appearance',
+    子智能体: 'tasks', 并行上限: 'tasks', 'Subagents': 'tasks',
+    屏幕录制: 'computer-use', 'computer use': 'computer-use', 操作电脑: 'computer-use', 关闭通知: 'tasks', 'Dark mode': 'general-appearance',
+    虚拟鼠标: 'computer-use', 指针: 'computer-use', 点击高亮: 'computer-use', 'AI pointer': 'computer-use',
     脱敏: 'general-privacy', 隐私保护: 'general-privacy', redaction: 'general-privacy', Privacy: 'general-privacy',
     导出配置: 'general-transfer', '  ＭＣＰ  ': 'mcp', 'new message unknown': undefined,
     命令行: 'general-cli', '安装 CLI': 'general-cli', CLI: 'general-cli', 终端: 'general-cli',
@@ -49,9 +50,12 @@ test('search understands tasks, words from either locale, and deep links into ge
     for (const t of [zh, en]) assert.equal(searchSettings(query, t)[0]?.key, target, query)
   }
   assert.deepEqual(searchSettings('IM', zh).map(item => item.id), ['im-bindings'])
-  assert.equal(searchSettings('屏幕录制', zh)[0].path, '通用设置')
+  assert.equal(searchSettings('屏幕录制', zh)[0].path, '工具与扩展')
   assert.equal(searchSettings('记忆', zh)[0].id, 'memory')
   assert.deepEqual(searchSettings(' ', zh), [])
+  assert.ok(!generalSections.some(item => item.id === 'execution'))
+  assert.deepEqual(settingsDestination('computer-use'), { id: 'computer-use' })
+  assert.deepEqual(settingsDestination('general-execution'), { id: 'tasks' })
   assert.deepEqual(settingsDestination('general-cli'), { id: 'general', section: 'cli' })
 })
 

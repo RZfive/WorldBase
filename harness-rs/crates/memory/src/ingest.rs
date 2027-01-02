@@ -107,6 +107,9 @@ pub(crate) fn model_memory_title(title: &str, summary: &str) -> Option<String> {
 /// Keep the local record intact, but authorize only an exact supporting quote
 /// for model-facing reads (including tool calls and semantic results).
 pub(crate) fn for_recall(entry: WorkspaceMemoryEntry) -> Option<WorkspaceMemoryEntry> {
+    if entry.lifecycle.status == "trace_archived" || super::traces::unverified(&entry) {
+        return None;
+    }
     if entry.memory_type == "step"
         && entry.lifecycle.origin == "automatic"
         && !entry.pinned

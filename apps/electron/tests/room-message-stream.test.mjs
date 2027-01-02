@@ -365,7 +365,9 @@ for (const route of ['group', 'channel', 'side']) {
     context.after(resetWorkspaceState)
     openLightApp('private-app')
     if (route === 'channel') chat.options.selectedChannelBindingId.value = 'channel'
+    chat.computerUseEnabled.value = true
     const turn = await chat.send()
+    assert.equal(turn.options[12], route === 'side', 'the device preference applies to private chats')
     assert.equal(turn.options[18], route === 'side' ? true : undefined)
     assert.equal(turn.options[19], undefined)
     assert.doesNotMatch(JSON.stringify([turn.options, turn.outgoing]), /private-app|private-title/)
@@ -1110,12 +1112,12 @@ test('a later opt-in cannot change a submitted request and only an opted-in stre
   assert.equal(fixture.messages.value.at(-1).toolRuns[0].progress.at(-1).detail, 'Main display 1600×900')
 
   fixture.currentConversationId.value = 'other'
-  fixture.computerUseEnabled.value = false
   fixture.messages.value = []
   const other = await fixture.sendDraft('ordinary conversation')
   assert.equal(other.options[12], false)
   await fixture.sender.stopCurrentStream(fixture.activeComputerUseConversationId.value)
   assert.deepEqual(fixture.computer.stopped, [session])
+  assert.equal(fixture.computerUseEnabled.value, true, 'stopping preserves the saved default')
   assert.equal(fixture.activeComputerUseConversationId.value, null)
   assert.ok(fixture.activeStreamSessionIds.has('other'))
   active.resolve()
@@ -1137,6 +1139,20 @@ test('lost access or cancellation during preflight preserves the draft and never
   assert.equal(fixture.activeStreamSessionIds.size, 0)
   assert.equal(fixture.messages.value.length, 0)
   assert.equal(fixture.saves.length, 0)
+})
+
+test('stopping an opted-in turn keeps computer use available for the next turn', async context => {
+  const chat = createStreamFixture(context, '')
+  chat.computerUseEnabled.value = true
+  const first = await chat.sendDraft('first')
+  await chat.sender.stopCurrentStream()
+  first.resolve()
+  await first.finished
+  assert.equal(chat.computerUseEnabled.value, true)
+  const second = await chat.sendDraft('second')
+  assert.equal(second.options[12], true)
+  second.resolve()
+  await second.finished
 })
 
 test('permission checks never submit edits or attachments added after send', async context => {

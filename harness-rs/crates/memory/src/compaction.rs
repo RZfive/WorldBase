@@ -65,7 +65,7 @@ pub(super) fn sensitive_project_recall(entry: &WorkspaceMemoryEntry) -> bool {
 impl Store {
     // The in-memory history also knows bare credentials without a label.
     // Snapshot it once per scan, never while holding a SQLite writer lock.
-    fn compaction_secrets(&self) -> Option<Redactor> {
+    pub(super) fn compaction_secrets(&self) -> Option<Redactor> {
         let known = self.redactions.lock().unwrap().known_secrets();
         let mut mask = Redactor::default();
         mask.begin_literal_pass(known).then_some(mask)

@@ -1102,7 +1102,7 @@ browserTests: try {
   const allSettingsToggle = "document.querySelector('.cat-nav .toggle-all')";
   const settingsCategories = `[...document.querySelectorAll('${settingsItem}')].map(item => item.dataset.category)`;
   const groupHeights = "[...document.querySelectorAll('.group-heading')].map(button => button.offsetHeight)";
-  await waitFor(`${settingsCategories}.length === 4 && document.querySelectorAll('.gs-nav-summary').length === 8`);
+  await waitFor(`${settingsCategories}.length === 4 && document.querySelectorAll('.gs-nav-summary').length === 7`);
   assert.deepEqual(await evaluate(settingsCategories), ['connect', 'general', 'providers', 'agent-workspace']);
   assert.equal(await evaluate("document.querySelectorAll('.group-heading[title][aria-description]').length"), 5);
   const closedHeights = await evaluate(groupHeights);
@@ -1154,11 +1154,11 @@ browserTests: try {
   await waitFor("document.querySelector('[data-page=general] .au-version')?.textContent.includes('1.7.20')");
   await clickElement(settingsSearch);
   await call('Input.insertText', { text: '子智能体' });
-  await waitFor("document.querySelector('.cat-item.highlighted[data-category=general][data-section=execution]')");
+  await waitFor("document.querySelector('.cat-item.highlighted[data-category=tasks]')");
   await pressKey('Enter', 13);
   const modeTrigger = "document.querySelector('.gs-subagents [role=combobox]')";
   await waitFor(modeTrigger + "?.textContent.includes('自动')");
-  await waitForSection('execution');
+  await waitFor("document.querySelector('[data-page=tasks]')");
   assert.equal(await evaluate("document.querySelector('.gs-subagents .gs-control-hint').textContent.trim()"),
     '主控 AI 按需选择内置或本机成员。本轮本机派工最多向你确认一次。');
   assert.equal(await evaluate("window.__businessWrites.length"), 0);
@@ -1199,7 +1199,7 @@ browserTests: try {
     for (const width of [1200, 1132, 1070, 1000, 922, 810, 620, 430]) {
       await evaluate("document.querySelector('.settings-root').style.width = '" + width + "px'");
       await waitForLayout();
-      const overflow = await evaluate(`[...document.querySelectorAll('.group-heading .cat-label,.gs-nav-list,.gs-nav-label,.gs-detail,.gs-subagents')]
+      const overflow = await evaluate(`[...document.querySelectorAll('.group-heading .cat-label,.task-settings,.gs-control-card,.gs-subagent-limit,.gs-subagents')]
         .filter(el => el.scrollWidth > el.clientWidth + 1)
         .map(el => [el.className, el.scrollWidth, el.clientWidth])`);
       assert.deepEqual(overflow, [], locale + ' General settings fit at ' + width + 'px');
@@ -1211,8 +1211,10 @@ browserTests: try {
   await evaluate("(async()=>{const { i18n } = await import('/src/renderer/i18n.ts'); i18n.global.locale.value = 'zh-CN'})()");
   await waitFor(modeTrigger + "?.textContent.includes('关闭')");
   await checkGeneralWidths('Chinese');
-  console.log('Subagent preferences in General, global defaults, narrow panes and About navigation passed');
+  console.log('Standalone task preferences, global defaults, narrow panes and About navigation passed');
   if (process.argv.includes('--through-about')) break browserTests;
+  await clickElement(settingsLink('general'));
+  await waitFor("document.querySelector('.gs-nav-item[data-section=privacy]')");
   await clickElement("document.querySelector('.gs-nav-item[data-section=privacy]')");
   await waitForSection('privacy');
   const privacySwitch = "document.querySelector('[data-slot=switch][aria-label=自动脱敏]')";
@@ -1257,8 +1259,8 @@ browserTests: try {
   assert.equal(await evaluate("document.querySelector('[data-group=intelligence] .nav-pages').offsetHeight"), 0);
   await call('Emulation.setEmulatedMedia', { features: [] });
   await clickElement(allSettingsToggle);
-  await waitFor(`${settingsCategories}.length === 17 && [...document.querySelectorAll('.nav-pages')].every(el => el.offsetHeight && !el.getAnimations().length)`);
-  assert.equal(new Set(await evaluate(settingsCategories)).size, 17);
+  await waitFor(`${settingsCategories}.length === 19 && [...document.querySelectorAll('.nav-pages')].every(el => el.offsetHeight && !el.getAnimations().length)`);
+  assert.equal(new Set(await evaluate(settingsCategories)).size, 19);
   assert.deepEqual(await evaluate(groupHeights), closedHeights, 'expanding keeps all group headings the same height');
   await clickElement(allSettingsToggle);
   await waitFor(`${settingsCategories}.length === 4 && [...document.querySelectorAll('.nav-pages[inert]')].every(el => !el.offsetHeight)`);
@@ -1293,13 +1295,14 @@ browserTests: try {
   await clickElement("document.querySelector('.nav-scroll .no-results button')");
   await waitFor(`document.activeElement === ${settingsSearch}`);
   await call('Input.insertText', { text: '屏幕录制' });
-  await waitFor("document.querySelector('.cat-item.highlighted')?.dataset.section === 'execution'");
+  await waitFor("document.querySelector('.cat-item.highlighted')?.dataset.category === 'computer-use'");
   await captureSettings('search');
   await pressKey('Enter', 13);
-  await waitForSection('execution');
+  await waitFor("document.querySelector('[data-page=computer-use] .gs-computer-switch')");
   await waitFor("document.activeElement.matches('.cat-content')");
   assert.equal(await evaluate(`${settingsSearch}.value`), '');
-  await waitFor("Boolean(document.querySelector('[data-slot=switch]'))");
+  await evaluate("window.__businessTest.category('general-execution')");
+  await waitFor("document.querySelector('[data-page=tasks] [data-slot=switch]')");
   await clickElement("document.querySelector('[data-slot=switch]')");
   await waitFor("window.__businessWrites.length === 1");
   assert.equal(
@@ -1313,7 +1316,9 @@ browserTests: try {
       Buffer.from(shot.data, "base64"),
     );
   }
-  await evaluate("document.querySelector('.gs-nav-item[data-section=execution]').focus()");
+  await evaluate("window.__businessTest.category('general')");
+  await waitFor("document.querySelector('.gs-nav-item[data-section=privacy]')");
+  await evaluate("document.querySelector('.gs-nav-item[data-section=privacy]').focus()");
   await pressKey('ArrowRight', 39);
   await waitFor("document.querySelectorAll('.gs-transfer-card').length === 2");
   const transferCards=await evaluate("[...document.querySelectorAll('.gs-transfer-card')].map(e=>({variant:e.dataset.variant,bg:getComputedStyle(e).backgroundColor,align:getComputedStyle(e).alignItems}))");
@@ -1882,9 +1887,9 @@ browserTests: try {
   await clickElement("document.querySelector('.skills-pill')", false);
   await waitFor("document.querySelector('.composer-skill-dropdown')?.contains(document.activeElement)");
   assert.equal(await evaluate("!!document.querySelector('.chat-input .plan-mode-btn')"), false);
-  await clickElement("document.querySelector('.computer-use-btn')", false);
+  assert.equal(await evaluate("!!document.querySelector('.computer-use-btn')"), false);
+  await pressKey('Escape', 27);
   await waitFor("!document.querySelector('.composer-skill-dropdown')");
-  assert.ok(await evaluate("window.__businessTest.computerAccessRequested()"), 'missing permissions still allow opening setup');
   const openApprovalPicker = async (selected, local = true) => {
     await clickElement("document.querySelector('.auth-mode-btn')", false);
     await waitFor(`document.activeElement.matches('.auth-mode-option[data-mode=${selected}][aria-pressed=true]') &&
@@ -1917,11 +1922,8 @@ browserTests: try {
 
   // A workspace can leave only 360px for chat, including the composer gutters.
   const checkNarrowTools = async (endButtons) => {
-    const selectors = ['.upload-btn', '.skills-pill', '.computer-use-btn', '.auth-mode-btn', '.composer-model .provider-model-trigger', ...endButtons];
-    assert.ok(await evaluate(`(() => {
-      const status = document.querySelector('.polish-components .computer-use-btn .computer-use-status');
-      return status?.textContent.trim() === '需授权' && status.checkVisibility({opacityProperty:true,visibilityProperty:true});
-    })()`), 'the narrow composer keeps the permission requirement visible');
+    const selectors = ['.upload-btn', '.skills-pill', '.auth-mode-btn', '.composer-model .provider-model-trigger', ...endButtons];
+    assert.equal(await evaluate("!!document.querySelector('.computer-use-btn')"), false);
     assert.ok(await evaluate(`(() => {
       const card = document.querySelector('.input-container').getBoundingClientRect();
       const boxes = ${JSON.stringify(selectors)}.map(selector => document.querySelector(selector).getBoundingClientRect());
@@ -4917,19 +4919,24 @@ browserTests: try {
   }
   console.log('Chat sidebar: rounds before shrinking, stays rounded while moving, and settles its corners after reaching full width');
 
-  // Exercise the real shell's composer and modal with macOS responses controlled by the fixture.
-  const computerButton = "document.querySelector('.chat-shell-full .computer-use-btn')";
-  const computerStatus = `${computerButton}?.querySelector('.computer-use-status')?.textContent.trim()`;
+  // Exercise the settings switch with controlled macOS permissions.
+  const computerButton = "document.querySelector('.gs-computer-switch')";
+  const computerEnabled = `${computerButton}?.getAttribute('aria-checked') === 'true'`;
   const computerDialog = "document.querySelector('.computer-permissions-dialog')";
   const permissionControl = selector => `${computerDialog}?.querySelector('${selector}')`;
-  const pressComputerButton = async () => {
-    await evaluate("document.querySelector('.chat-shell-full .chat-input textarea').focus()");
-    await waitFor(`${computerButton}.checkVisibility({opacityProperty:true,visibilityProperty:true}) &&
-      ${computerButton}.closest('.composer-stage').getAnimations().length === 0`);
-    await clickElement(computerButton, false);
+  const openComputerSettings = async () => {
+    await visitSettings();
+    await waitFor("document.querySelector('.settings-root .nav-search input')");
+    await evaluate("document.querySelector('.settings-root .nav-search input').focus()");
+    await call('Input.insertText', { text: '电脑使用' });
+    await waitFor("document.querySelector('.cat-item.highlighted[data-category=computer-use]')");
+    await pressKey('Enter', 13);
+    await waitFor(computerButton);
+    await waitForLayout();
   };
-  await waitFor(`${computerStatus} === '需授权'`);
-  await pressComputerButton();
+  await openComputerSettings();
+  await waitFor(`!(${computerEnabled})`);
+  await clickElement(computerButton);
   await waitFor(`${permissionControl('.computer-app-drag')}?.draggable`);
   assert.deepEqual(await evaluate("window.__computerAccess.requests"), [], 'opening setup never requests system access');
   assert.ok(await evaluate(`${computerDialog}.textContent.includes('WorldBase.app')`));
@@ -4946,10 +4953,9 @@ browserTests: try {
   assert.equal(await evaluate(`!!${permissionControl('.computer-permissions-enable')}`), false);
   await capturePolish('computer-permissions-partial');
   await pressKey('Escape', 27);
-  await waitFor(`!${computerDialog} && ${computerStatus} === '需授权'`);
-  assert.equal(await evaluate(`${computerButton}.matches('[aria-pressed=true]')`), false);
-
-  await pressComputerButton();
+  await waitFor(`!${computerDialog}`);
+  assert.equal(await evaluate(computerEnabled), false);
+  await clickElement(computerButton);
   await waitFor(permissionControl('[data-permission=accessibility]:not(:disabled)'));
   await clickElement(permissionControl('[data-permission=accessibility]'));
   await waitFor('window.__computerAccess.requests.length === 2');
@@ -4957,14 +4963,18 @@ browserTests: try {
   await evaluate('window.__computerAccess.accessibility = true');
   await clickElement(permissionControl('.computer-permissions-refresh'));
   await waitFor(permissionControl('.computer-permissions-enable:not(:disabled)'));
-  assert.equal(await evaluate(`${computerButton}.matches('[aria-pressed=true]')`), false, 'grants alone do not enable computer use');
+  assert.equal(await evaluate(computerEnabled), false, 'grants alone do not enable computer use');
   await capturePolish('computer-permissions-ready');
   await clickElement(permissionControl('.computer-permissions-enable'));
-  await waitFor(`!${computerDialog} && ${computerButton}.matches('[aria-pressed=true]') && ${computerStatus} === '已开启'`);
-  await pressComputerButton();
-  await waitFor(`${computerButton}.matches('[aria-pressed=false]') && ${computerStatus} === '已授权'`);
-  await pressComputerButton();
-  await waitFor(`${computerStatus} === '已开启'`);
+  await waitFor(`!${computerDialog} && ${computerEnabled}`);
+  await waitForLayout();
+  await clickElement(computerButton);
+  await waitFor(`!(${computerEnabled})`);
+  await clickElement(computerButton);
+  await waitFor(computerEnabled);
+  assert.equal(await evaluate("localStorage.getItem('worldbase.chat.computerUse')"), 'true');
+  await evaluate(`${shellChatDock}.click()`);
+  await waitFor("document.querySelector('.chat-shell-full .chat-input textarea')");
   // Run a simulated opted-in turn, navigate, then stop it from the new chat.
   await evaluate(`Object.assign(window.electronAPI, {
     onStreamEvent: () => () => {},
@@ -4981,22 +4991,28 @@ browserTests: try {
   await call('Input.insertText', {text:'测试电脑操作'});
   await clickElement("document.querySelector('.chat-shell-full .send-btn')");
   await waitFor('window.__computerAccess.enabled === true');
-  await waitFor(`${computerButton}.checkVisibility({opacityProperty:true, visibilityProperty:true})`);
+  assert.equal(await evaluate("!!document.querySelector('.computer-use-btn')"), false);
   await clickElement("document.querySelector('.chat-shell-full .conv-new-btn')");
   const backgroundTask = "document.querySelector('.computer-use-background')";
-  await waitFor(`${backgroundTask} && !${computerButton}`);
+  await waitFor(backgroundTask);
   await clickElement(`${backgroundTask}.querySelector('[data-variant=destructive]')`);
-  await waitFor(`!${backgroundTask} && ${computerStatus} === '已授权'`);
+  await waitFor(`!${backgroundTask}`);
   assert.ok(await evaluate("window.__computerAccess.stopped === window.__computerAccess.session"));
+  await openComputerSettings();
+  await waitFor(computerEnabled);
+  await clickElement(computerButton);
+  await waitFor(`!(${computerEnabled})`);
   await evaluate('window.__computerAccess.screen = false');
-  await pressComputerButton();
-  await waitFor(`${computerDialog} && ${computerStatus} === '需授权'`);
-  assert.equal(await evaluate(`${computerButton}.matches('[aria-pressed=true]')`), false, 'a revoked grant blocks one-click activation');
+  await clickElement(computerButton);
+  await waitFor(computerDialog);
+  assert.equal(await evaluate(computerEnabled), false, 'a revoked grant blocks activation');
   await pressKey('Escape', 27);
   await waitFor(`!${computerDialog}`);
   const checksAfterClose = await evaluate("window.__computerAccess.checks");
   await evaluate("window.dispatchEvent(new Event('focus'))");
   assert.equal(await evaluate("window.__computerAccess.checks"), checksAfterClose, 'focus rechecks are scoped to open setup');
+  await evaluate(`${shellChatDock}.click()`);
+  await waitFor("document.querySelector('.chat-shell-full .chat-input textarea')");
   console.log('Computer use: permission labels, targeted settings, app drag, Finder, rechecks, cancel and explicit enable passed');
 
   // Drive the real workspace and both composers. Only the stream transport is simulated.

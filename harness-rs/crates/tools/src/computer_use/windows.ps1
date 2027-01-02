@@ -27,6 +27,7 @@ public static class WBDesktop {
 $g = @{x=0;y=0;width=[WBDesktop]::GetSystemMetrics(0);height=[WBDesktop]::GetSystemMetrics(1)}
 $focus = [WBDesktop]::GetForegroundWindow().ToInt64().ToString()
 if ($p.mode -eq 'geometry') { $g | ConvertTo-Json -Compress; exit }
+if ($p.mode -eq 'pointer_context') { @{geometry=$g;focus=$focus} | ConvertTo-Json -Compress; exit }
 if ($p.mode -eq 'capture') {
  $bitmap = New-Object System.Drawing.Bitmap($g.width,$g.height)
  $graphics = [Drawing.Graphics]::FromImage($bitmap)

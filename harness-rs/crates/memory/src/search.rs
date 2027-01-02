@@ -786,7 +786,7 @@ impl Store {
             values.push(value);
             format!("?{}", values.len())
         };
-        let mut filters = Vec::new();
+        let mut filters = vec!["e.status<>'trace_archived'".to_owned()];
         if !options.scopes.is_empty() {
             let scopes: Vec<_> = options
                 .scopes

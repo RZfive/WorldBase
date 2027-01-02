@@ -163,6 +163,9 @@ impl Store {
     ) -> String {
         // Keep the derived document address stable without indexing any
         // sender-controlled content from an incorrectly attributed IM turn.
+        if super::traces::unverified(entry) {
+            return Self::build_embedding_text("step", "", None, &[], None);
+        }
         if super::ingest::legacy_im_entry(entry) {
             return Self::build_embedding_text("user", "", None, &[], None);
         }
@@ -1137,7 +1140,7 @@ impl Store {
         }
     }
 
-    fn delete_forgotten_vectors(&self, document_ids: &[String]) -> Result<()> {
+    pub(super) fn delete_forgotten_vectors(&self, document_ids: &[String]) -> Result<()> {
         let Some(index) = self.open_vector_index() else {
             return Ok(());
         };

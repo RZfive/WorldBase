@@ -1,6 +1,6 @@
-import { computed, reactive, ref, shallowReactive, watch } from 'vue'
+import { reactive, ref, shallowReactive, watch } from 'vue'
 import { loadConversationResults, saveConversationResults } from './conversation-results'
-import { computerUsePermissions } from '../../../utils/computer-use-permissions'
+import { computerUseEnabled } from '../../../utils/computer-use-permissions'
 import { loadCodingState } from './coding-status-storage'
 import { clearSteeringQueue } from './steering-queue'
 import type { BotAskUserPendingRequest } from '../../../../shared/bot-ask-user-types.js'
@@ -81,12 +81,8 @@ export const sharedChatPanelState = {
   selectedGroupId: ref(''),
   selectedChannelBindingId: ref(''),
   showSkillPicker: ref(false),
-  computerUseEnabled: ref(false),
+  computerUseEnabled,
   activeComputerUseConversationId: ref<string | null>(null),
-  computerUsePermissionGranted: computed(() => {
-    const status = computerUsePermissions.status.value
-    return status && status.platform !== 'darwin' ? undefined : computerUsePermissions.granted.value
-  }),
   syncingProviderOptions: ref(false),
   // Workspace panel state (tabs, widths, folder/document bindings) lives in
   // components/workspace/workspace-store.ts.

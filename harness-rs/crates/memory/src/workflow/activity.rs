@@ -89,3 +89,21 @@ pub(crate) fn engineering(text: &str) -> Option<&'static str> {
         None
     }
 }
+
+/// An explicitly exceptional execution is neither a counterexample to the
+/// regular process nor a vote to promote an alternative. Match constraints
+/// on *how to execute*, not descriptions like "only crashes when offline".
+pub(super) fn exceptional_run(text: &str) -> bool {
+    static EXCEPTION: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?ix)
+            仅此一次|只此一次|仅限(?:这次|本次|本轮)|这次例外|
+            (?:本次|本轮|这次|临时|暂时)(?:请|先|就|我们)?(?:改用|改跑|仅跑|只跑|只用|只做|改走|换成|例外|破例|特例)|
+            (?:仅在|只有|如果|若是|除非|当且仅当)[^。！？\n]{1,36}(?:时|才|就|则|，|,)\s*(?:才|再|只|允许|可以|需要|请|先){0,3}(?:执行|运行|跑|使用|改用|做验证)|
+            \b(?:just\s+this\s+once|this\s+(?:run|time)\s+only|one[-\s]off\s+(?:test|check|workflow|run)|
+                (?:temporarily|this\s+time)[,\s]+(?:only\s+)?(?:use|run|check|test|switch)|
+                (?:run|test|verify|check|use)\b[^.!?\n]{0,40}\bonly\s+(?:if|when|on|in)|
+                (?:if|unless)\s+[^.!?\n]{1,45},\s*(?:then\s+)?(?:run|test|use|check|verify))\b"
+        ).unwrap()
+    });
+    EXCEPTION.is_match(text)
+}

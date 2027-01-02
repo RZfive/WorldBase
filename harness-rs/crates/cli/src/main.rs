@@ -197,9 +197,7 @@ async fn run(cli: Cli) -> Result<()> {
     match command {
         Account(command) => account::execute(command, &home).await?,
         Models(command) => profiles::execute(&build_hub(directory).await?, command).await?,
-        Resources(command) => {
-            capabilities::execute(&build_hub(directory).await?, command, directory).await?
-        }
+        Resources(command) => capabilities::execute(command, directory).await?,
         Status => {
             let root = outer.workspace.as_deref().unwrap_or(directory);
             chat::status(&*build_hub(root).await?, root, &outer)?;

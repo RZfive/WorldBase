@@ -120,6 +120,8 @@ type ImageLibraryFolderCard = import('./shared/image-studio-types.js').ImageLibr
 type MemoryIndexStatus = import('./shared/agent-workspace-types.js').MemoryIndexStatus
 type MemoryPreferences = import('./shared/agent-workspace-types.js').MemoryPreferences
 type MemoryPreferencesUpdate = import('./shared/agent-workspace-types.js').MemoryPreferencesUpdate
+type TraceRequest = import('./shared/agent-workspace-types.js').TraceRequest
+type TraceReport = import('./shared/agent-workspace-types.js').TraceReport
 type MemoryLibrary = import('./shared/agent-workspace-types.js').MemoryLibrary
 type ConversationMemoryMode = import('./shared/agent-workspace-types.js').ConversationMemoryMode
 type ConversationMemoryReview = import('./shared/agent-workspace-types.js').ConversationMemoryReview
@@ -1491,6 +1493,7 @@ interface ElectronAPI extends BrowserControlAPI {
   saveMemoryEmbeddingSettings: (settings: MemoryEmbeddingSettings) => Promise<MemoryEmbeddingSettings>
   getMemoryCompactionSettings: () => Promise<MemoryCompactionSettings>
   saveMemoryCompactionSettings: (settings: MemoryCompactionSettings) => Promise<MemoryCompactionSettings>
+  organizeMemoryTraces: (request: TraceRequest) => Promise<TraceReport>
   compactMemory: () => Promise<MemoryCompactionResult>
   getMemoryCompactionStatus: () => Promise<MemoryCompactionStatus>
   onMemoryCompactionStatusChanged: (callback: (status: MemoryCompactionStatus) => void) => () => void

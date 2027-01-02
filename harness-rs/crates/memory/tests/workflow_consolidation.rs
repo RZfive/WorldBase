@@ -879,7 +879,7 @@ fn noisy_legacy_traces_cannot_evict_a_verified_or_user_defined_procedure() {
                 .unwrap();
         }
     }
-    assert_eq!(store.list_workspace_memories(512).unwrap().len(), 48);
+    assert_eq!(store.list_workspace_memories(512).unwrap().len(), 2);
     assert_eq!(
         store.get_workspace_memory(&stated.id).unwrap().unwrap(),
         stated
@@ -1425,6 +1425,44 @@ fn implementation_and_optimization_have_distinct_primary_activities() {
     assert!(ingest(&s, "objection", &["这个项目的Rust性能优化流程已经过时了。"]).is_empty());
     assert!(find(&s, "p", "优化 Rust 代码性能").is_empty());
     assert_eq!(find(&s, "p", "实现 Rust 新增缓存功能").len(), 1);
+}
+
+#[test]
+fn exceptional_or_mixed_runs_never_replace_the_regular_process() {
+    let s = Store::open(Path::new(":memory:")).unwrap();
+    for run in ["a", "b"] {
+        record_activity(&s, "修复 Rust 侧栏", run, WorkCheck::CargoTest).unwrap();
+    }
+    let expected = find(&s, "p", "修复 Rust 菜单");
+    assert_eq!(expected.len(), 1);
+    for msg in [
+        "修复 Rust 菜单，这次只跑 cargo check。",
+        "修复 Rust 侧栏，仅在本地才运行 cargo check。",
+        "Fix Rust menu, temporarily use cargo check.",
+        "Fix Rust widget and run cargo check only on Linux.",
+    ] {
+        assert!(
+            record_activity(&s, msg, msg, WorkCheck::CargoCheck).is_none(),
+            "{msg}"
+        );
+        assert!(find(&s, "p", msg).is_empty(), "{msg}");
+    }
+    let ctx = serde_json::from_value(json!({
+        "targetProjectId":"p","memoryScopes":[{"scopeType":"project","scopeId":"p"}]
+    }))
+    .unwrap();
+    assert!(s
+        .record_verified_workflow(
+            &ctx,
+            &["修复 Rust 菜单".into(), "重构 Rust 侧栏".into()],
+            "c",
+            "mixed",
+            &[Read, Edit, Check(WorkCheck::CargoCheck)]
+        )
+        .unwrap()
+        .is_none());
+    assert_eq!(find(&s, "p", "修复仅在离线时出现的 Rust 问题"), expected);
+    assert_eq!(s.list_workspace_memories(100).unwrap(), expected);
 }
 
 #[test]

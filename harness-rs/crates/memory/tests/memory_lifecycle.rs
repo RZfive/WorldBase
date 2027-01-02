@@ -193,40 +193,21 @@ fn pins_survive_automatic_learning_and_version_checks_include_pin_changes() {
 }
 
 #[test]
-fn noisy_steps_are_bounded_without_removing_confirmed_facts_or_leaving_indexes() {
+fn unverified_tool_sequences_never_create_cards_or_embedding_jobs() {
     let s = store();
-    let step = |n| {
-        s.ingest_workspace_memories(&json!({
-            "scopes":[{"scopeType":"agent","scopeId":"a"}],
-            "userMessages":["继续"], "toolNames":["read_file","read_file",format!("write_{n}")],
-        }))
-        .unwrap()
-        .remove(0)
-    };
-    let pinned = step(1);
+    let pinned = ingest(&s, "original", &["我喜欢咖啡。"]).remove(0);
     s.pin_workspace_memory(&pinned.id, true).unwrap();
-    let repeated = step(2);
-    step(2);
-    let evicted = step(3);
-    for i in 4..160 {
-        step(i);
+    for i in 0..160 {
+        let saved=s.ingest_workspace_memories(&json!({
+            "scopes":[{"scopeType":"agent","scopeId":"a"}],
+            "userMessages":["继续"], "toolNames":["read_file","read_file",format!("write_{}",i%80)],
+            "sourceSessionId":format!("session-{i}")
+        })).unwrap();
+        assert!(saved.is_empty());
     }
     assert!(s.get_workspace_memory(&pinned.id).unwrap().unwrap().pinned);
-    assert!(s.get_workspace_memory(&repeated.id).unwrap().is_some());
-    assert!(s.get_workspace_memory(&evicted.id).unwrap().is_none());
-    assert!(s
-        .get_embedding_document("memory", &evicted.id)
-        .unwrap()
-        .is_none());
-    assert_eq!(s.list_embedding_documents().unwrap().len(), 49);
-    assert_eq!(s.list_workspace_memories(1000).unwrap().len(), 49);
-    assert!(s
-        .ingest_workspace_memories(&json!({
-            "scopes":[{"scopeType":"agent","scopeId":"a"}],
-            "toolNames":["memory_search","memory_delete","read_file","read_file"]
-        }))
-        .unwrap()
-        .is_empty());
+    assert_eq!(s.list_embedding_documents().unwrap().len(), 1);
+    assert_eq!(s.list_workspace_memories(1000).unwrap().len(), 1);
 }
 
 #[test]

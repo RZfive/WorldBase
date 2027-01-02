@@ -9,7 +9,7 @@ import UiButton from './ui/button/Button.vue'
 import UiDialogFrame from './ui/dialog/DialogFrame.vue'
 import UiDialogSurface from './ui/dialog/DialogSurface.vue'
 
-const props = defineProps<{ fromChat?: boolean }>()
+const props = defineProps<{ allowEnable?: boolean }>()
 const emit = defineEmits<{ close: [], enable: [] }>()
 const { t } = useI18n()
 const { status, granted, grantedCount, checking, requesting, refresh, request } = computerUsePermissions
@@ -25,7 +25,7 @@ const permissions = computed(() => [
     hint: t('computerPermissions.see'), allowed: status.value?.screen === 'granted' }
 ] as const)
 const instructions = computed(() => {
-  if (granted.value) return t(props.fromChat ? 'computerPermissions.readyForChat' : 'computerPermissions.ready')
+  if (granted.value) return t(props.allowEnable ? 'computerPermissions.readyForDefault' : 'computerPermissions.ready')
   if (status.value?.inactive?.length) return t('computerPermissions.restartRequired')
   if (grantedCount.value === 1) {
     const remaining = permissions.value.find(item => !item.allowed)
@@ -72,7 +72,7 @@ async function recheck () {
 }
 
 function enable () {
-  if (!props.fromChat || !granted.value || busy.value) return
+  if (!props.allowEnable || !granted.value || busy.value) return
   emit('enable')
   emit('close')
 }
@@ -155,7 +155,7 @@ onUnmounted(() => window.removeEventListener('focus', refresh))
                 <RefreshCw aria-hidden="true" :class="{ 'motion-safe:animate-spin': checking }" />
                 {{ t(checking ? 'computerPermissions.checking' : 'computerPermissions.refresh') }}
               </UiButton>
-              <UiButton v-if="fromChat && granted" type="button" size="sm" class="computer-permissions-enable" :disabled="busy" @click="enable">
+              <UiButton v-if="allowEnable && granted" type="button" size="sm" class="computer-permissions-enable" :disabled="busy" @click="enable">
                 {{ t('computerPermissions.enable') }}
               </UiButton>
               <UiButton v-else type="button" :variant="granted ? 'default' : 'secondary'" size="sm" @click="emit('close')">

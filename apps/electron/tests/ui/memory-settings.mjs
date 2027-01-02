@@ -31,6 +31,22 @@ export async function verifyMemorySettings ({ evaluate, clickElement, waitFor, c
     window.__memoryPrefs = { useMemory: true, updateMemory: true, learnWorkflows: true, cliHistory: false, portableStyle: false, reflections: [], searchMode: 'configured',
       device: {phase:'missing',repository:'minishlab/blink-multilingual-64M',rerankerRepository:'cross-encoder/ms-marco-MiniLM-L6-v2',totalBytes:358749994,downloadedBytes:0} }
     Object.assign(window.electronAPI, {
+      organizeMemoryTraces: async request => {
+        const group = { scopeType:'project', scopeId:'roadmap', sequence:['read_file','edit_file','terminal'], format:'completed',
+          count:4, observations:7, sources:3, similar:1 }
+        if (request.action === 'preview') window.__tracePreview = request
+        if (request.action === 'apply') {
+          if (request.scopeType !== 'project' || request.scopeId !== 'roadmap' || request.token !== 'read-only-preview') throw Error('trace_preview_changed')
+          window.__traceHistory = [{ scopeType:'project',scopeId:'roadmap', archived:5,createdAt:'2026-12-26T11:00:00Z',batchId:'test-batch-12948567' }]
+        } else if (request.action === 'undo') {
+          if (request.batchId !== 'test-batch-12948567') throw Error('trace_batch_unavailable')
+          window.__traceHistory = []
+        }
+        const empty = !!window.__traceHistory?.length && request.action === 'preview'
+        return { action:request.action, token:'read-only-preview', scanned:empty ? 2 : 7, protected:2, duplicates:empty ? 0 : 3,
+          archived:empty ? 0 : 5, groups:empty ? [] : [group, { ...group, sequence:['search_files','read_file','edit_file','terminal'], count:1, observations:1, sources:1 }],
+          history:window.__traceHistory || [] }
+      },
       memoryPreferences: async patch => {
         if (patch?.dismissReflection) window.__memoryPrefs.reflections = window.__memoryPrefs.reflections.filter(x => x.id !== patch.dismissReflection)
         if (patch?.clearReflections) window.__memoryPrefs.reflections = []
@@ -78,6 +94,36 @@ export async function verifyMemorySettings ({ evaluate, clickElement, waitFor, c
     window.__businessTest.category('memory')
   })()`)
   await waitFor("document.querySelector('.memory-settings .start-here q')")
+  await click('[data-memory-tab=traces]')
+  await waitFor("document.querySelectorAll('.trace-group').length === 2")
+  assert.equal(await evaluate("[...document.querySelectorAll('.trace-preview dd')].map(el => el.innerText).join('/')"), '5/3/2')
+  assert.match(await evaluate("document.querySelector('.trace-preview').innerText"), /7 次观察 · 3 个来源/)
+  const selectTrace = (selector, value) => evaluate(`(() => {
+    const field = document.querySelector('[data-trace=${selector}]')
+    field.value = ${JSON.stringify(value)}
+    field.dispatchEvent(new Event('change', { bubbles: true }))
+  })()`)
+  await selectTrace('scope', 'project')
+  await waitFor("window.__tracePreview.scopeType === 'project' && document.querySelector('[data-trace=target]:enabled')")
+  await selectTrace('target', 'roadmap')
+  await waitFor("window.__tracePreview.scopeId === 'roadmap' && document.querySelector('[data-trace=apply]:enabled')")
+  await capturePolish('memory-traces')
+  await evaluate('window.confirm = () => false')
+  await click('[data-trace=apply]')
+  assert.equal(await evaluate('!!window.__traceHistory'), false)
+  await evaluate("window.confirm = text => text.includes('5 条')")
+  await click('[data-trace=apply]')
+  await waitFor("document.querySelector('.trace-organizer .done')?.innerText.includes('已归档 5 条') && document.querySelector('[data-trace=undo]')")
+  assert.ok(!await evaluate("!!document.querySelector('[data-trace=apply]')"))
+  await click('[data-trace=inspect]')
+  await waitFor("document.querySelectorAll('.trace-inspection .trace-group').length === 2")
+  assert.match(await evaluate("document.querySelector('.trace-inspection').innerText"), /本批已归档 2 组[\s\S]*7 次观察 · 3 个来源/)
+  assert.ok(!await evaluate("!!document.querySelector('.trace-preview .trace-group, [data-trace=apply]')"))
+  await capturePolish('memory-trace-history')
+  await click('[data-trace=inspect]')
+  await waitFor("!document.querySelector('.trace-inspection')")
+  await click('[data-trace=undo]')
+  await waitFor("document.querySelector('.trace-organizer .done')?.innerText.includes('已恢复 5 条') && document.querySelector('[data-trace=apply]')")
   await click('[data-memory-tab=entries]')
   await waitFor("document.querySelector('.memory-settings .empty p')?.textContent.includes('AI 自动保存')")
   assert.equal(await evaluate("document.querySelectorAll('.memory-settings .heading button').length"), 1)
@@ -263,7 +309,7 @@ export async function verifyMemorySettings ({ evaluate, clickElement, waitFor, c
         return bounds.x===next.x && bounds.y===next.y && tab.contains(document.elementFromPoint(next.x+next.width/2,next.y+next.height/2))
       })()`)
       const fit = async () => {
-        await waitFor("[...document.querySelectorAll('.settings-root, .cat-content, .memory-settings, .model-settings, .memory-preferences, .device-info, .memory-lessons, .lesson, .memory-group, .overview, .phase-flow, .memory-card, .catalog, .scroll-area, .fields')].every(el => !el.clientWidth || el.scrollWidth <= el.clientWidth + 1)")
+        await waitFor("[...document.querySelectorAll('.settings-root, .cat-content, .memory-settings, .model-settings, .memory-preferences, .device-info, .memory-lessons, .lesson, .memory-group, .overview, .phase-flow, .memory-card, .catalog, .scroll-area, .fields, .trace-organizer, .trace-preview, .trace-controls')].every(el => !el.clientWidth || el.scrollWidth <= el.clientWidth + 1)")
         assert.ok(!await evaluate("document.querySelector('.memory-settings').innerText.includes('settings.memory.')"))
         assert.doesNotMatch(await evaluate("document.querySelector('.memory-settings').innerText"), /新建记忆|New memory/)
       }
@@ -282,6 +328,10 @@ export async function verifyMemorySettings ({ evaluate, clickElement, waitFor, c
         lang === 'zh-CN' ? /性能优化[\s\S]*真实工程/ : /Performance tuning[\s\S]*real projects or data/)
       await fit()
       if (width === 360) await capturePolish('memory-overview-narrow-' + lang)
+      await click('[data-memory-tab=traces]')
+      await waitFor("document.querySelector('.trace-organizer')?.offsetWidth > 0 && document.querySelectorAll('.trace-group').length === 2")
+      await fit()
+      if (width === 360) await capturePolish('memory-traces-narrow-' + lang)
       await click('[data-memory-tab=entries]')
       await waitFor("document.querySelectorAll('.memory-card').length === 7")
       assert.match(await evaluate("document.querySelector('.workflow-paused').innerText"),

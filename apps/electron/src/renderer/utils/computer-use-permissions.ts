@@ -1,3 +1,4 @@
+import { useLocalStorage } from '@vueuse/core'
 import { computed, ref, shallowRef } from 'vue'
 import type { ComputerUsePermissionStatus, ComputerUsePermissionTarget } from '../../shared/computer-use-permissions'
 
@@ -5,7 +6,12 @@ export type { ComputerUsePermissionStatus }
 type PermissionAPI = Pick<NonNullable<Window['electronAPI']>,
   'getComputerUsePermissions' | 'refreshComputerUsePermissions' | 'requestComputerUsePermissions'>
 
-/** Navigation reads the cached status. Only explicit setup and enable actions recheck macOS. */
+export const computerUseEnabled = useLocalStorage('worldbase.chat.computerUse', false, {
+  writeDefaults: false,
+  flush: 'sync'
+})
+
+/** Only explicit setup and opted-in turns recheck macOS. */
 export function createComputerUsePermissionState (
   getAPI: () => PermissionAPI | undefined = () => window.electronAPI
 ) {

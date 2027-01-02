@@ -263,10 +263,7 @@ const {
   pendingFiles,
   pendingImages,
   computerUseEnabled,
-  computerUsePermissionGranted,
   computerPermissionDialogOpen,
-  computerUsePendingGrant,
-  activeComputerUseConversationId,
   backgroundComputerUseId,
   providers,
   providersConfig,
@@ -349,7 +346,6 @@ const {
   showSkillPicker,
   stopCurrentStream,
   retryLastUserMessage,
-  toggleComputerUse,
   toggleSkill,
   clearSkills,
   updateFolderWorkspaceState,
@@ -1817,7 +1813,6 @@ defineExpose({ openCompanionThread, restoreOrdinaryChat, focusComposer, companio
 async function applySuggestionScene (suggestion: WorkSuggestion): Promise<void> {
   const scene = suggestion.scene
   if (!scene) return
-  if (scene.computerUse && !computerUseEnabled.value) await toggleComputerUse()
   if ((scene.authMode === 'strict' || scene.authMode === 'auto') && currentAuthMode.value !== scene.authMode) await handleAuthModeChange(scene.authMode)
   if (scene.skillIds?.length) {
     const available = new Set(availableSkills.value.map(skill => skill.id))
@@ -1836,7 +1831,10 @@ async function pickSuggestion (suggestion: WorkSuggestion, payload: { prompt: st
   const projectId = suggestion.scene?.targetProjectId
   const projectTag = projectId ? `[[project:${projectId}|${payload.projectName || projectId}]] ` : ''
   inputText.value = `${projectTag}${payload.prompt}`
-  if (suggestion.scene?.computerUse && !computerUseEnabled.value) return
+  if (suggestion.scene?.computerUse && !computerUseEnabled.value) {
+    emit('openSettings', 'computer-use')
+    return
+  }
   if (suggestion.sendMode === 'send') {
     await sendMessage()
     return
@@ -3378,11 +3376,6 @@ watch(
             :allow-full-access="!selectedChannelBindingId && !isGroupConversation"
             v-model:team-turn="nextTeamTurn"
             :team-enabled="!selectedChannelBindingId && !isGroupConversation && workspaceAvailable"
-            :computer-use-enabled="computerUseEnabled"
-            :computer-use-pending-grant="computerUsePendingGrant"
-            :computer-use-running="!!activeComputerUseConversationId"
-            :computer-use-in-background="!!backgroundComputerUseId"
-            :computer-use-permission-granted="computerUsePermissionGranted"
             :available-skills="availableSkills"
             :active-skill-ids="activeSkillIds"
             :show-skill-picker="showSkillPicker"
@@ -3403,7 +3396,6 @@ watch(
             @remove-image="removeImage"
             @remove-file="removeFile"
             @update:auth-mode="handleAuthModeChange"
-            @toggle-computer-use="toggleComputerUse"
             @toggle-skill-picker="showSkillPicker = !showSkillPicker"
             @select-all-skills="selectAllSkills"
             @clear-skills="clearSkills"
@@ -3417,8 +3409,6 @@ watch(
 
           <ComputerUsePermissionDialog
             v-if="computerPermissionDialogOpen"
-            from-chat
-            @enable="computerUseEnabled = true"
             @close="computerPermissionDialogOpen = false"
           />
           <QuickAskPopover

@@ -55,5 +55,6 @@ async fn main() -> Result<()> {
     let mut caps = Capabilities::desktop();
     caps.features
         .push(worldbase_core::agent::LOCAL_EXECUTION.into());
+    caps.features.push("computer_pointer".into());
     run_stdio(hub, caps).await
 }

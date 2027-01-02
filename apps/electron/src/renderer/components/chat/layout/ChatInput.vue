@@ -6,7 +6,7 @@ import UiPageTeleport from '../../ui/PageTeleport.vue'
 import { usePageInteraction } from '../../ui/page-interaction'
 import {
   ArrowUp, ArrowUpRight, AtSign, Bot, Check, ChevronDown, Clock3, FileText, Folder, LoaderCircle,
-  Monitor, MonitorCheck, Package, Plus, Quote, ShieldCheck, Sparkles, Square, X, Zap
+  Package, Plus, Quote, ShieldCheck, Sparkles, Square, X, Zap
 } from '@lucide/vue'
 import Popover from '../../ui/popover/Popover.vue'
 import TeamPicker from './TeamPicker.vue'
@@ -127,12 +127,6 @@ const props = withDefaults(defineProps<{
   teamEnabled?: boolean
   teamTurn?: TeamTurn
   authModeHints?: Partial<Record<AIExecutionAuthMode, string>>
-  computerUseEnabled?: boolean
-  computerUsePendingGrant?: boolean
-  computerUseRunning?: boolean
-  computerUseInBackground?: boolean
-  /** null until the first macOS permission query lands; false gates the toggle. */
-  computerUsePermissionGranted?: boolean | null
   availableSkills?: Array<Pick<SkillInfo, 'id' | 'name' | 'mcp'>>
   activeSkillIds?: Set<string>
   showSkillPicker?: boolean
@@ -169,7 +163,6 @@ const emit = defineEmits<{
   (e: 'update:picker-open', value: boolean): void
   (e: 'update:auth-mode', value: AIExecutionAuthMode): void
   (e: 'update:team-turn', value: TeamTurn | undefined): void
-  (e: 'toggleComputerUse'): void
   (e: 'toggleSkillPicker'): void
   (e: 'selectAllSkills'): void
   (e: 'clearSkills'): void
@@ -266,7 +259,7 @@ const hasMultilineDraft = ref(false)
 let composerResizeObserver: ResizeObserver | null = null
 let composerMeasureFrame = 0
 let lastComposerWidth = -1
-const composerExpanded = computed(() => props.forceExpanded || props.computerUseEnabled || composerFocused.value || inputFocused.value || emojiPickerOpen.value || pickerOpen.value
+const composerExpanded = computed(() => props.forceExpanded || composerFocused.value || inputFocused.value || emojiPickerOpen.value || pickerOpen.value
   || !!teamPicker.value?.turn.executors.length
   || (hasSkills.value && props.showSkillPicker) || hasMultilineDraft.value
   || Boolean(props.replyPreview) || attachmentsView.pendingFiles.length > 0 || attachmentsView.pendingImages.length > 0 || dragActive.value)
@@ -432,18 +425,6 @@ function selectAuthMode(mode: AIExecutionAuthMode, confirmed = false) {
   nextTick(handleFocusComposerRequest)
 }
 
-const needsComputerPermission = computed(() => !props.computerUseEnabled &&
-  (props.computerUsePermissionGranted === false || props.computerUsePermissionGranted === null))
-const computerUseStatus = computed(() => {
-  if (props.computerUseEnabled) return t(props.isLoading && !props.computerUseRunning
-    ? 'computerPermissions.next' : 'computerPermissions.on')
-  if (props.computerUsePendingGrant) return t('computerPermissions.inactive')
-  if (props.computerUsePermissionGranted === undefined) return ''
-  if (props.computerUsePermissionGranted === null) return t('computerPermissions.check')
-  return t(props.computerUsePermissionGranted ? 'computerPermissions.allowed' : 'computerPermissions.needed')
-})
-const computerUseHint = computed(() => t(needsComputerPermission.value ? 'chatUi.requestComputerPermission'
-  : props.computerUseEnabled ? 'chatUi.disableComputerUse' : 'chatUi.enableComputerUse'))
 const LARGE_PASTE_TEXT_ATTACHMENT_THRESHOLD = 2000
 const INPUT_CONTEXT_MENU_WIDTH = 128
 const INPUT_CONTEXT_MENU_HEIGHT = 112
@@ -1520,18 +1501,6 @@ onUnmounted(() => {
           <slot name="execution-controls">
             <LightAppPicker v-if="!embedded && !isGroupChat && canCompose && !isLoading" :key="conversationId ?? 'new'" surface="chat"
               @update:open="lightAppPickerOpen = $event" @insert="insertAction" />
-            <UiButton v-if="!embedded && !props.onlineGroupMode && !props.computerUseInBackground" variant="ghost" size="sm" class="action-btn state-pill computer-use-btn"
-              type="button" :class="{ 'needs-access': needsComputerPermission }"
-              :aria-pressed="needsComputerPermission ? undefined : !!props.computerUseEnabled"
-              :aria-haspopup="needsComputerPermission ? 'dialog' : undefined"
-              :aria-label="[t('chatUi.computerUseAction'), computerUseStatus].filter(Boolean).join(' · ')"
-              :aria-description="computerUseHint" :title="computerUseHint"
-              @mousedown.prevent @click="emit('toggleComputerUse')">
-              <MonitorCheck v-if="props.computerUseEnabled" aria-hidden="true" />
-              <Monitor v-else aria-hidden="true" />
-              <span class="composer-action-label">{{ t('chatUi.computerUseAction') }}</span>
-              <span v-if="computerUseStatus" class="computer-use-status">{{ computerUseStatus }}</span>
-            </UiButton>
           </slot>
           <!-- In an online group this also names people: whoever is @-named
                sees it in the chat list. -->
@@ -2201,22 +2170,6 @@ onUnmounted(() => {
 }
 
 .input-actions .state-pill svg { width: 16px; height: 16px; }
-.computer-use-status {
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 18px;
-}
-.input-actions .computer-use-btn.needs-access {
-  color: var(--app-warning);
-  background-color: var(--app-warning-soft);
-}
-.input-actions .computer-use-btn.needs-access:hover {
-  color: var(--app-warning);
-  background-color: color-mix(in srgb, var(--app-warning) 21%, transparent);
-}
-.computer-use-btn:not(.needs-access, [aria-pressed=true]) .computer-use-status {
-  color: var(--ui-online-badge-text);
-}
 .auth-mode-btn { margin-left: auto; min-width: 0; flex-shrink: 1; }
 .has-model-picker .auth-mode-btn { margin-left: 0; flex: none; }
 .composer-model {
@@ -2293,8 +2246,7 @@ onUnmounted(() => {
   .has-model-picker .input-actions .state-pill { padding-inline: 6px; gap: 4px; }
 }
 @container composer-tools (max-width: 440px) {
-  .has-model-picker .tool-separator,
-  .has-model-picker .computer-use-btn:not(.needs-access, [aria-pressed=true]) .computer-use-status { display: none; }
+  .has-model-picker .tool-separator { display: none; }
 }
 @container composer-tools (max-width: 360px) {
   .has-model-picker .auth-mode-label, .has-model-picker .skill-count { display: none; }
@@ -2305,11 +2257,6 @@ onUnmounted(() => {
 }
 @container composer-tools (max-width: 260px) {
   .has-model-picker:not(.is-embedded) .composer-tools :deep(.lightapp-picker-trigger) { display: none; }
-}
-@container composer-tools (max-width: 225px) {
-  .has-model-picker .computer-use-btn.needs-access svg,
-  .has-model-picker .computer-use-btn:not(.needs-access) .computer-use-status { display: none; }
-  .has-model-picker .computer-use-status { max-width: 44px; overflow: hidden; text-overflow: ellipsis; }
 }
 
 /* Base breakpoints on space left after reserving attachment and send/stop. */

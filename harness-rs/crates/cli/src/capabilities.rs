@@ -13,6 +13,7 @@ use worldbase_protocol::method::*;
 mod rpc;
 #[cfg(test)]
 mod tests;
+mod traces;
 use rpc::{call, local_params};
 
 #[derive(Args, Default)]
@@ -47,8 +48,18 @@ pub enum Command {
         #[arg(long)]
         refresh: bool,
     },
-    /// 查找 Agent 工作区的长期记忆
-    Memory(List),
+    /// 查找长期记忆，或用 organize 预览与整理常用执行链路
+    #[command(disable_help_subcommand = true)]
+    Memory {
+        /// 记忆关键词。查找 organize 本身可用 memory -- organize
+        filter: Option<String>,
+        /// 输出 JSON
+        // Distinct ID so clap does not set the outer chat's --json flag.
+        #[arg(long = "json", id = "memory_json", global = true)]
+        json: bool,
+        #[command(subcommand)]
+        command: Option<traces::Command>,
+    },
     /// 查看或立即运行已保存的定时任务
     Tasks {
         #[command(flatten)]
@@ -160,8 +171,20 @@ pub async fn restore_mcp(hub: &Arc<Hub>) -> Result<()> {
     Ok(())
 }
 
-pub async fn execute(hub: &Arc<Hub>, command: Command, directory: &Path) -> Result<()> {
+pub async fn execute(command: Command, directory: &Path) -> Result<()> {
     use Command::*;
+    // Opening the Hub also runs database migrations. Previews and history
+    // must work against the selected profile without creating or upgrading it.
+    if let Memory {
+        command: Some(action),
+        filter,
+        json,
+    } = command
+    {
+        ensure!(filter.is_none(), "不能同时指定记忆关键词和整理操作");
+        return traces::execute(action, json);
+    }
+    let hub = &crate::build_hub(directory).await?;
     let (method, list) = match command {
         AppServer { background } => {
             if background {
@@ -192,7 +215,7 @@ pub async fn execute(hub: &Arc<Hub>, command: Command, directory: &Path) -> Resu
         Tools { list, desktop } => return catalog(hub, TOOL_LIST, &list, desktop).await,
         Skills(list) => (SKILL_LIST, list),
         Mcp { list, refresh } => (if refresh { MCP_REFRESH } else { MCP_STATUS }, list),
-        Memory(list) => (MEMORY_LIST, list),
+        Memory { filter, json, .. } => (MEMORY_LIST, List { filter, json }),
         Tasks { list, run } => {
             if let Some(id) = run {
                 let value = call(hub, SCHEDULE_RUN, json!({"id": id})).await?;

@@ -236,6 +236,7 @@ pub async fn dispatch(
             Ok(json!({ "id": id }))
         }
         MEMORY_COMPACT_STATUS => memory_compact_status(hub),
+        MEMORY_ORGANIZE_TRACES => hub.store.organize_traces(params).map_err(internal),
         MEMORY_PREPARE_EMBEDDING => memory_prepare_embedding(hub, params),
         MEMORY_CONFIGURE_EMBEDDING => memory_configure_embedding(hub, params).await,
         MEMORY_INDEX_STATUS => hub.memory_queue.index_status().await.map_err(internal),

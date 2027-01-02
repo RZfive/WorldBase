@@ -396,6 +396,7 @@ impl Store {
                     || ingest::rules::revocation(m).is_some()
                     || disputed_slot(m).is_some()
                     || blocks_execution(m)
+                    || activity::exceptional_run(m)
                     || ingest::rules::amend::parse(m).is_some()
             })
             || !(2..=12).contains(&steps.len())
@@ -403,10 +404,14 @@ impl Store {
         {
             return Ok(None);
         }
-        let Some(kind) = messages
-            .iter()
-            .find_map(|text| task(text))
-            .or_else(|| steps.contains(&WorkStep::Edit).then_some("代码修改"))
+        // A single execution cannot independently verify two different
+        // requests bundled into one turn. Do not pick the first by accident.
+        let mut topics = messages.iter().filter_map(|text| task(text));
+        let first = topics.next();
+        if topics.any(|topic| Some(topic) != first) {
+            return Ok(None);
+        }
+        let Some(kind) = first.or_else(|| steps.contains(&WorkStep::Edit).then_some("代码修改"))
         else {
             return Ok(None);
         };
@@ -764,7 +769,7 @@ pub fn filter_rules(query: &str, entries: &mut Vec<Entry>) {
     let corrections = ingest::rules::declarations(query);
     let revoked = ingest::rules::revocation(query);
     let disputed = disputed_slot(query);
-    let suppress_automatic = blocks_execution(query);
+    let suppress_automatic = blocks_execution(query) || activity::exceptional_run(query);
     let mut slots = std::collections::HashSet::new();
     let resume = continuation(query);
     let mut last = false;

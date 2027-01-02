@@ -92,11 +92,8 @@ export interface ChatPanelProps {
   projectContext?: Record<string, unknown> | null
   activePageContext?: ActivePageAutomationContext | null
   activeTerminalContext?: ActiveTerminalContext | null
-  computerUseEnabled?: boolean
   /** Whether the app shell is showing this panel. While it is not, nobody is reading the chat that is open. */
   visible?: boolean
-  /** null until the first macOS permission query lands; false gates the toggle. */
-  computerUsePermissionGranted?: boolean | null
   /** Latest AI-originated workspace tab open request; consumed on first watch. */
   workspaceTabRequest?: { kind: string; payload?: Record<string, unknown>; conversationId?: string; seq: number } | null
   /** Latest AI workspace tab list/activate/close request; answered via workspaceTabControlResult. */

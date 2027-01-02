@@ -110,6 +110,34 @@ pub(super) async fn geometry() -> Result<Geometry> {
     }
 }
 
+/// The user can switch windows while the visual pointer is travelling. Compare
+/// focus across that interval only: pointing may itself change keyboard focus.
+pub(super) async fn pointer_context() -> Result<(Geometry, String)> {
+    #[cfg(target_os = "macos")]
+    {
+        return Ok((
+            geometry().await?,
+            serde_json::to_string(&super::macos::focus())?,
+        ));
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let value = windows(json!({"mode":"pointer_context"})).await?;
+        return Ok((
+            serde_json::from_value(value["geometry"].clone())?,
+            value["focus"].as_str().context("missing focus")?.into(),
+        ));
+    }
+    #[cfg(target_os = "linux")]
+    {
+        return Ok((geometry().await?, x_focus().await?));
+    }
+    #[allow(unreachable_code)]
+    {
+        bail!("unsupported desktop platform")
+    }
+}
+
 pub(super) async fn capture() -> Result<(Vec<u8>, Geometry, String)> {
     #[cfg(target_os = "macos")]
     {

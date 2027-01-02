@@ -11,6 +11,11 @@ use std::time::Duration;
 
 #[async_trait::async_trait]
 pub trait HostChannel: Send + Sync {
+    /// Only hosts which negotiated the visual pointer can animate an OS action.
+    fn supports_computer_pointer(&self, _stream_id: &str) -> bool {
+        false
+    }
+
     /// Check the host's single-file selection for a live chat. No filesystem
     /// access is implied by a path in a tool argument or in message text.
     fn allows_document(&self, _stream_id: &str, _canonical: &std::path::Path) -> bool {
@@ -149,6 +154,11 @@ impl HostBridge {
 
     pub fn set(&self, channel: Arc<dyn HostChannel>) {
         *self.inner.lock().unwrap() = Some(channel);
+    }
+
+    pub(crate) fn supports_computer_pointer(&self, stream_id: &str) -> bool {
+        let channel = self.inner.lock().unwrap().clone();
+        channel.is_some_and(|host| host.supports_computer_pointer(stream_id))
     }
 
     pub fn allows_document(&self, stream_id: &str, canonical: &std::path::Path) -> bool {

@@ -26,6 +26,7 @@ mod embedding;
 mod embedding_service;
 mod embedding_store;
 mod history_consent;
+mod traces;
 pub use history_consent::memory_turn_opt_out;
 mod ingest;
 mod reranker;
@@ -591,17 +592,6 @@ impl Store {
                     tags
                 );
 
-                -- A previous Electron process may have created the durable
-                -- rows before FTS population completed. Reinsert only missing
-                -- documents so Rust search has deterministic coverage without
-                -- duplicating existing index rows.
-                INSERT INTO memory_entries_fts (id, title, summary, details, tags)
-                SELECT e.id, e.title, e.summary, COALESCE(e.details, ''),
-                       replace(replace(e.tags_json, '[', ''), ']', '')
-                FROM memory_entries e
-                WHERE NOT EXISTS (
-                    SELECT 1 FROM memory_entries_fts f WHERE f.id = e.id
-                );
                 "#,
             )
             .context("migrate memory schema")?;
@@ -611,6 +601,22 @@ impl Store {
         // same `agent-memory/memory.sqlite`, so the schema (and the FTS and
         // vector projections built on it) must stay byte-compatible.
         Self::migrate_shared_memory_schema(&memory_conn)?;
+        // The catalog status column must exist before rebuilding derived rows.
+        memory_conn.execute_batch(
+            r#"
+                -- A previous Electron process may have created the durable
+                -- rows before FTS population completed. Reinsert only missing
+                -- documents so Rust search has deterministic coverage without
+                -- duplicating existing index rows.
+                INSERT INTO memory_entries_fts (id, title, summary, details, tags)
+                SELECT e.id, e.title, e.summary, COALESCE(e.details, ''),
+                       replace(replace(e.tags_json, '[', ''), ']', '')
+                FROM memory_entries e
+                WHERE e.status<>'trace_archived' AND NOT EXISTS (
+                    SELECT 1 FROM memory_entries_fts f WHERE f.id = e.id
+                );
+        "#,
+        )?;
         embedding_store::compact_embedding_history(&memory_conn)?;
         lifecycle::identify_legacy_entries(&memory_conn)?;
         consolidation::upgrade(&memory_conn)?;
@@ -2328,7 +2334,8 @@ impl Store {
             return Ok(None);
         }
         let conn = self.memory_conn.lock().unwrap();
-        let mut stmt = conn.prepare("SELECT * FROM memory_entries WHERE id = ?1")?;
+        let mut stmt = conn
+            .prepare("SELECT * FROM memory_entries WHERE id = ?1 AND status<>'trace_archived'")?;
         let mut rows = stmt.query(params![id])?;
         match rows.next()? {
             Some(row) => Ok(Some(Self::row_to_workspace_memory(row)?)),
@@ -2401,6 +2408,13 @@ impl Store {
                 normalized.lifecycle.source_predicate,
             ],
         )?;
+        Self::index_memory_in_tx(tx, normalized)
+    }
+
+    fn index_memory_in_tx(
+        tx: &rusqlite::Transaction<'_>,
+        normalized: &WorkspaceMemoryEntry,
+    ) -> Result<()> {
         // This FTS table is intentionally contentless/manual, matching the
         // Electron implementation and allowing old rows to be rebuilt safely.
         tx.execute(
@@ -2457,7 +2471,7 @@ impl Store {
                     ELSE expires_at END,
                 updated_at = CASE WHEN julianday(updated_at) >= julianday(?2)
                     THEN strftime('%Y-%m-%dT%H:%M:%fZ',updated_at,'+0.001 seconds')
-                    ELSE ?2 END WHERE id = ?3 AND status<>'pending_confirmation'",
+                    ELSE ?2 END WHERE id = ?3 AND status NOT IN ('pending_confirmation','trace_archived')",
             params![if pinned { 1i64 } else { 0i64 }, vector::now_iso(), id],
         )?;
         Ok(changed > 0)
@@ -2485,12 +2499,16 @@ impl Store {
 
     fn remove_memory_in_tx(tx: &rusqlite::Transaction<'_>, id: &str) -> Result<bool> {
         consolidation::retire(tx, id)?;
+        Self::remove_memory_index_in_tx(tx, id)?;
+        Ok(tx.execute("DELETE FROM memory_entries WHERE id = ?1", params![id])? > 0)
+    }
+
+    fn remove_memory_index_in_tx(tx: &rusqlite::Transaction<'_>, id: &str) -> Result<()> {
         tx.execute("DELETE FROM memory_entries_fts WHERE id = ?1", params![id])?;
-        let changed = tx.execute("DELETE FROM memory_entries WHERE id = ?1", params![id])?;
         let doc = embedding_store::document_id_for(embedding_store::EMBEDDING_SOURCE_MEMORY, id);
         tx.execute("DELETE FROM embedding_jobs WHERE document_id = ?1", [&doc])?;
         tx.execute("DELETE FROM embedding_documents WHERE id = ?1", [&doc])?;
-        Ok(changed > 0)
+        Ok(())
     }
 
     /// Extract durable memory from a completed session.  The input mirrors
@@ -2577,19 +2595,6 @@ impl Store {
         if user_messages.iter().any(|msg| memory_write_opt_out(msg)) {
             return Ok(Vec::new());
         }
-        let mut tool_names = input
-            .get("toolNames")
-            .and_then(serde_json::Value::as_array)
-            .map(|items| {
-                items
-                    .iter()
-                    .filter_map(serde_json::Value::as_str)
-                    .map(str::trim)
-                    .filter(|value| !value.is_empty())
-                    .map(str::to_string)
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
         let agent = input.get("agent");
         let policy = agent
             .and_then(|value| value.get("memoryWritePolicy"))
@@ -2685,7 +2690,7 @@ impl Store {
         }
         // The model can select a verbatim statement, never a scope ID or an
         // arbitrary summary. The existing host ingest still handles canonical
-        // preferences and tool sequences once per successful turn.
+        // preferences once per successful turn.
         if let Some(selected) = input.get("aiSelections") {
             if user_messages
                 .iter()
@@ -2964,34 +2969,9 @@ impl Store {
                 );
             }
         }
-        tool_names.retain(|name| {
-            name.len() <= 96
-                && !name.starts_with("memory_")
-                && name
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | ':'))
-        });
-        tool_names.dedup();
-        if settings.learn_workflows && allow("allowSteps") && (2..=16).contains(&tool_names.len()) {
-            push_entry(
-                project_scope.clone().or(agent_scope.clone()),
-                "step",
-                "常用执行链路".into(),
-                format!(
-                    "已完成的工具顺序: {}",
-                    tool_names
-                        .iter()
-                        .map(String::as_str)
-                        .collect::<Vec<_>>()
-                        .join(" -> ")
-                ),
-                Some("该步骤来自已完成会话的工具执行顺序，可在相似任务中优先复用。".into()),
-                None,
-                vec!["workflow".into(), "tools".into()],
-                0.72,
-                0.7,
-            );
-        }
+        // A host-supplied toolNames list proves neither intent nor success.
+        // Discard it even for direct (non-RPC) clients. Only the executor can
+        // supply verified phases to record_verified_workflow.
         // Never derive knowledge from the assistant's answer.
         // A correction during a run wins over its initial draft. A repeated
         // statement in one run counts as just one observation.
@@ -3010,6 +2990,7 @@ impl Store {
     pub fn protected_from_model_compaction(entry: &WorkspaceMemoryEntry) -> bool {
         entry.scope_type == "user"
             || entry.pinned
+            || traces::raw_trace(entry)
             || compaction::sensitive_entry(entry)
             || (entry.lifecycle.origin == "automatic"
                 && (entry.source_text.is_some() || entry.memory_type == "step"))

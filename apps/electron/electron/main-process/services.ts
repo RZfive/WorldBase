@@ -81,6 +81,7 @@ import { normalizeRustAskUserQuestions, normalizeRustAskUserResponse } from './a
 import { broadcastToAppWindows, buildWebCapabilityPolicySection, getActiveAiRequestWindow, getProjectsDir, getSnapshotsDir, requestPageAutomationFromRenderer, requestWorkspaceTabControlFromRenderer } from './windows.js'
 import { setSandboxLauncher } from '../../src/main/system-capabilities/agent-sandbox.js'
 import { resolveHarnessBinary, RustHarnessClient, type JsonRpcResult, type RustCustomToolRegistration, type RustHostRequest, type RustPermissionRequest } from './rust-harness-client.js'
+import { showComputerPointer } from './computer-pointer.js'
 import { answerLanHostRequest, createLanApiAuthToken, createLanStarter, createViewedGroupMemory, isLanHostRequest, lanAgentOf, lanStartProblems, ONLINE_GROUPS_SET_VIEWED_GROUP_METHOD, type LanHostOperations, type LanRunAgentInput, type LanRunAgentResult, type LanStarter } from './lan-bridge.js'
 import { createRustHarnessRestarter } from './rust-harness-restart.js'
 import { generateCreativeMediaFromHarness } from './creative-media-host.js'
@@ -1875,6 +1876,7 @@ export async function initializeServices (rendererReady?: Promise<void>): Promis
     onEvent: () => {},
     onUsage: usage => mainState.usageStore?.record(usage),
     onHostRequest: async (request) => await handleRustHostRequest(request),
+    onComputerPointer: showComputerPointer,
     onPermissionRequest: async (request) => await handleRustPermissionRequest(request),
     onHostEvent: ({ event, payload }) => handleRustHostEvent(event, payload),
     onReady: () => {

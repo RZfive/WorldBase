@@ -14,6 +14,7 @@ register('data:text/javascript,' + encodeURIComponent(`
   }
 `))
 const GeneralSettingsPanel = await loadSetupComponent(new URL('../src/renderer/components/settings/GeneralSettingsPanel.vue', import.meta.url))
+const TaskSettingsPanel = await loadSetupComponent(new URL('../src/renderer/components/settings/TaskSettingsPanel.vue', import.meta.url))
 const CliInstallFixture = { setup: () => useCliInstall(), render: () => null }
 const RecentRedactions = await loadSetupComponent(new URL('../src/renderer/components/settings/RecentRedactions.vue', import.meta.url))
 const copy = messages['zh-CN'].settings.general
@@ -122,14 +123,14 @@ test('general settings shows live values without opening or changing the individ
     exportAppConfig: () => calls.push('export'),
     importAppConfig: () => calls.push('import'),
     saveAIExecutionPreferences: values => writes.push(values),
-  }, { section: 'execution', onSectionChange: value => calls.push(value) })
-  assert.equal(state.activeSectionId, 'execution')
+  }, { section: 'language', onSectionChange: value => calls.push(value) })
+  assert.equal(state.activeSectionId, 'language')
   assert.equal(state.sectionSummaries.cli, copy.cli.absent)
   assert.equal(state.sectionSummaries.appearance, `${copy.appearance.themeSystem} · ${copy.appearance.palettes.porcelain}`)
   assert.ok(state.sectionHint('appearance').includes(copy.appearance.statusLight))
   assert.equal(state.sectionSummaries.font, '苹方 · 17px')
   assert.equal(state.sectionSummaries.language, copy.language.enUS)
-  assert.equal(state.sectionSummaries.execution, copy.execution.summaryOff)
+  assert.equal('execution' in state.sectionSummaries, false)
   state.selectSection('transfer')
   state.selectSection('transfer')
   state.selectSection('invalid')
@@ -138,10 +139,22 @@ test('general settings shows live values without opening or changing the individ
   assert.deepEqual(calls, ['transfer'])
   assert.deepEqual(writes, [])
   assert.equal(state.activeSectionId, 'font')
-  state.selectSection('execution')
-  await state.saveTaskNotificationPreference(true)
-  assert.equal(writes.length, 1)
-  assert.equal(state.sectionSummaries.execution, copy.execution.summaryOn)
+})
+
+test('task settings refresh from app preferences and unsubscribe on exit', async t => {
+  let refresh
+  const unsubscribe = t.mock.fn()
+  const { state, app, window } = await mountTasks(t, {
+    onAppPreferencesChanged: callback => { refresh = callback; return unsubscribe }
+  })
+  window.electronAPI.getAIExecutionPreferences = async () => ({
+    notifyOnTaskComplete: true, subagents: { mode: 'team', maxParallel: 6 }
+  })
+  await refresh()
+  assert.equal(state.subagents.maxParallel, 6)
+  assert.equal(state.executionPreferences.notifyOnTaskComplete, true)
+  app.unmount()
+  assert.equal(unsubscribe.mock.callCount(), 1)
 })
 
 test('theme palettes apply immediately, roll back on failure, and follow newer window changes', async t => {
@@ -201,15 +214,12 @@ test('agent preference updates refresh an open panel without writing back and de
     getThemePreference: async () => 'dark',
     getLocalePreference: async () => 'zh-CN',
     getChatFontPreferences: async () => ({ fontSize: 19, fontFamily: '' }),
-    getAIExecutionPreferences: async () => ({ notifyOnTaskComplete: true, subagents: { mode: 'team', maxParallel: 6 } })
   })
   await refresh()
   assert.equal(state.themePreference, 'dark')
   assert.equal(state.languagePreference, 'zh-CN')
   assert.equal(state.chatFontPreferences.fontSize, 19)
   assert.equal(document.documentElement.style['--chat-font-size'], '19px')
-  assert.equal(state.subagents.maxParallel, 6)
-  assert.equal(state.sectionSummaries.execution, copy.execution.summaryOn)
   assert.equal(save.mock.callCount(), 0)
   app.unmount()
   assert.equal(unsubscribe.mock.callCount(), 1)
@@ -367,9 +377,18 @@ test('IME composition stays in font search, then Escape closes it and restores f
   assert.equal(saveChatFontPreferences.mock.callCount(), 0)
 })
 
+async function mountTasks (t, api) {
+  const fixture = rendererFixture(t)
+  fixture.window.setTimeout = () => 0
+  fixture.window.electronAPI = api
+  const mounted = fixture.mount(TaskSettingsPanel)
+  await flush()
+  return { ...fixture, ...mounted }
+}
+
 test('subagent defaults are global and saving either setting preserves other task preferences', async t => {
   const writes = []
-  const { state } = await mountGeneral(t, {
+  const { state } = await mountTasks(t, {
     getAIExecutionPreferences: async () => ({ notifyOnTaskComplete: false, enableAiLogging: true }),
     saveAIExecutionPreferences: async value => { writes.push(value) }
   })
@@ -385,7 +404,7 @@ test('subagent defaults are global and saving either setting preserves other tas
 })
 
 test('subagent preferences recover if the settings store rejects the save', async t => {
-  const { state } = await mountGeneral(t, {
+  const { state } = await mountTasks(t, {
     getAIExecutionPreferences: async () => ({ subagents: { mode: 'parallel', maxParallel: 2 } }),
     saveAIExecutionPreferences: async () => { throw new Error('disk full') }
   })

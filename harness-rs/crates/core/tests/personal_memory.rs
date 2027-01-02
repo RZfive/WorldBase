@@ -1061,3 +1061,34 @@ async fn standalone_workflow_edits_use_one_host_slot_across_desktop_and_cli() {
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].lifecycle.revision, 4);
 }
+
+#[tokio::test]
+async fn trace_preview_is_a_host_operation_and_matches_the_local_store() {
+    let root = tempfile::tempdir().unwrap();
+    let store = Arc::new(worldbase_memory::Store::open(&root.path().join("app.sqlite")).unwrap());
+    let hub =
+        Hub::new_with_plugins_root(root.path().into(), store, root.path().join("plugins")).unwrap();
+    let params = json!({"action":"preview","scopeType":"agent","scopeId":"alice"});
+    let snapshot = hub.store.organize_traces(params.clone()).unwrap();
+    let preview = rpc(&hub, method::MEMORY_ORGANIZE_TRACES, params).await;
+    assert_eq!(preview, snapshot);
+    assert_eq!(preview["archived"], 0);
+    let ctx = ConnectionContext::new(Capabilities::desktop());
+    let result = dispatch(
+        &hub,
+        &ctx,
+        method::MEMORY_ORGANIZE_TRACES,
+        json!({"action":"apply"}),
+    )
+    .await;
+    assert!(
+        result.is_err(),
+        "applying without the preview digest must fail"
+    );
+    let tools = rpc(&hub, method::TOOL_LIST, json!({})).await;
+    assert!(tools["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|tool| tool["name"] != method::MEMORY_ORGANIZE_TRACES));
+}

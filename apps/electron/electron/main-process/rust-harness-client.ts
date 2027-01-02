@@ -19,7 +19,7 @@ import type { MCPServerSnapshot, MCPStateSnapshot } from '../../src/main/mcp/mcp
 import type { AIProvidersConfig, ConcreteApiProtocol, MCPServerConfig, ProviderApiProtocol } from '../../src/main/settings/settings-store.js'
 import type { UsageRecordInput } from '../../src/main/settings/usage-store.js'
 import type { HarnessMessageRow } from '../../src/main/settings/chat-history-reconcile.js'
-import type { ConversationMemoryMode, ConversationMemoryReview, MemoryPreferencesUpdate, MemoryLibrary, MemoryPreferences } from '../../src/shared/agent-workspace-types.js'
+import type { TraceRequest, TraceReport, ConversationMemoryMode, ConversationMemoryReview, MemoryPreferencesUpdate, MemoryLibrary, MemoryPreferences } from '../../src/shared/agent-workspace-types.js'
 import { parseReviewReason, type AgentDefinition, type AgentGroupDefinition, type AuthReviewStatus, type MemoryEmbeddingRuntimeConfig, type MemoryIndexStatus, type MemoryEntry, type MemorySearchScope, type MemoryType } from '../../src/shared/agent-workspace-types.js'
 import type { LocalAgentKind, RoomLocalWorker, RoomLocalWorkerOptions } from '../../src/shared/local-agent-types.js'
 import type { ImageStudioGenerateRequest, ImageStudioTask } from '../../src/shared/image-studio-types.js'
@@ -32,7 +32,7 @@ const moduleRequire = createRequire(import.meta.url)
 const REDACTION_KEY = 'privacy.redactionEnabled'
 const SESSION_HOST_REQUESTS = new Set([
   'ask_user', 'page_automation', 'open_project_app', 'open_workspace_tab',
-  'manage_workspace_tabs', 'document.draftStaged'
+  'manage_workspace_tabs', 'document.draftStaged', 'computer_pointer'
 ])
 
 export type JsonRpcResult = Record<string, unknown> | unknown[] | string | number | boolean | null
@@ -392,6 +392,7 @@ export interface RustHarnessClientOptions {
   onEvent: (sessionId: string, frame: RustEventFrame) => void
   onUsage?: (usage: UsageRecordInput) => void
   onHostRequest?: (request: RustHostRequest) => Promise<JsonRpcResult> | JsonRpcResult
+  onComputerPointer?: (streamId: string, payload: Record<string, unknown>, signal: AbortSignal) => Promise<{ shown: boolean }>
   onPermissionRequest?: (request: RustPermissionRequest) => Promise<boolean> | boolean
   /**
    * An event the harness raises for the host itself. Not waited for; a throw
@@ -478,6 +479,7 @@ export class RustHarnessClient {
   private scheduledPermissionLifetime = new AbortController()
   /** Electron stream session -> chat conversation id, for UI host request routing. */
   private readonly sessionToConversation = new Map<string, string>()
+  private readonly pointerSessions = new Map<string, AbortController>()
   private readonly sessionHostContexts = new Map<string, {
     conversationId: string
     workspaceRoot?: string
@@ -1133,6 +1135,9 @@ export class RustHarnessClient {
     const handler = (frame: RustEventFrame) => onEvent ? onEvent(frame) : this.options.onEvent(sessionId, frame)
     this.handlers.set(sessionId, handler)
     this.sessionToConversation.set(sessionId, conversationId)
+    if (options?.computerUseEnabled === true && this.options.onComputerPointer) {
+      this.pointerSessions.set(sessionId, new AbortController())
+    }
     if (options?.subagentTools) this.subagentFactories.set(sessionId, options.subagentTools)
     if (options?.hostConversationId) {
       this.sessionHostContexts.set(sessionId, {
@@ -1307,6 +1312,7 @@ export class RustHarnessClient {
   }
 
   async stopSession (sessionId: string): Promise<boolean> {
+    this.pointerSessions.get(sessionId)?.abort()
     this.sessionHostContexts.get(sessionId)?.terminal.abort()
     this.cancelManagedPermissions(sessionId)
     const streamId = this.sessionToStream.get(sessionId)
@@ -1579,6 +1585,10 @@ export class RustHarnessClient {
     return await this.request('memory.indexStatus', {}) as unknown as MemoryIndexStatus
   }
 
+  async organizeMemoryTraces (request: TraceRequest): Promise<TraceReport> {
+    return this.call<TraceReport>('memory.organizeTraces', { ...request })
+  }
+
   async getMemoryLibrary (limit: number): Promise<MemoryLibrary> {
     const value = await this.call<MemoryLibrary>('memory.list', { limit, withInsights: true })
     return {
@@ -1752,6 +1762,8 @@ export class RustHarnessClient {
     this.localChats.clear()
     this.sessionAuthModes.clear()
     this.sessionToConversation.clear()
+    for (const pointer of this.pointerSessions.values()) pointer.abort()
+    this.pointerSessions.clear()
     for (const context of this.sessionHostContexts.values()) context.terminal.abort()
     this.sessionHostContexts.clear()
     this.streamToSession.clear()
@@ -1828,7 +1840,11 @@ export class RustHarnessClient {
         protocolVersion: '1.0',
         capabilities: {
           platform: 'electron',
-          features: ['subprocess', 'port_binding', 'webhook_receiver', 'webview_automation', 'interactive', 'local_execution_v2', 'computer_screen_capture', 'computer_input_injection'],
+          features: [
+            'subprocess', 'port_binding', 'webhook_receiver', 'webview_automation', 'interactive',
+            'local_execution_v2', 'computer_screen_capture', 'computer_input_injection',
+            ...(this.options.onComputerPointer ? ['computer_pointer'] : [])
+          ],
           excludes: []
         }
       })
@@ -2262,6 +2278,11 @@ export class RustHarnessClient {
       return this.backlog.push(frame.streamId, frame, line)
     }
     const groupId = this.nativeGroups.get(sessionId)
+    // Pointer coordinates stay on the desktop host, out of chat progress and history.
+    if (frame.kind === 'host_request' && frame.requestKind === 'computer_pointer') {
+      void this.handleHostRequest(frame, sessionId)
+      return
+    }
     const isNativeGroupMemberFrame = Boolean(nativeGroupSession && groupId)
     // Capture only authenticated root results. Never hydrate review material
     // from a renderer request, a child's payload, group traffic or history.
@@ -2479,6 +2500,13 @@ export class RustHarnessClient {
       }
       const execute = () => {
         if (request.signal?.aborted) throw new Error(USER_ABORT_MESSAGE)
+        if (requestKind === 'computer_pointer') {
+          const pointer = this.pointerSessions.get(sessionId)
+          if (!pointer || pointer.signal.aborted || this.sessionToStream.get(sessionId) !== frame.streamId ||
+              !this.options.onComputerPointer) return { shown: false }
+          const lifetime = signal ? AbortSignal.any([signal, pointer.signal]) : pointer.signal
+          return this.options.onComputerPointer(frame.streamId, request.payload, lifetime)
+        }
         if (requestKind === 'subagent.prepare' || requestKind === 'subagent.run') {
           const child = this.subagents.get(frame.streamId)
           if (!context?.localTeam || !child || this.nativeGroups.has(sessionId) || child.sessionId !== sessionId ||
@@ -2675,6 +2703,8 @@ export class RustHarnessClient {
     this.handlers.delete(sessionId)
     this.sessionCustomTools.delete(sessionId)
     this.sessionToConversation.delete(sessionId)
+    this.pointerSessions.get(sessionId)?.abort()
+    this.pointerSessions.delete(sessionId)
     if (this.sessionAuthModes.get(sessionId) === 'full') this.sessionHostContexts.get(sessionId)?.terminal.abort()
     this.localChats.delete(sessionId)
     this.sessionHostContexts.delete(sessionId)

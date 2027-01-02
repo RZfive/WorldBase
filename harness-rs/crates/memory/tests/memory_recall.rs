@@ -373,11 +373,9 @@ fn tool_derived_memories_are_not_labeled_as_user_quotes() {
             "toolNames": ["read_file", "write_file"]
         }))
         .unwrap();
-    assert_eq!(entries.len(), 2);
-    assert!(entries.iter().all(|entry| entry.source_text.is_none()));
-    assert!(entries
-        .iter()
-        .all(|entry| matches!(entry.memory_type.as_str(), "agent_skill" | "step")));
+    assert_eq!(entries.len(), 1);
+    assert!(entries[0].source_text.is_none());
+    assert_eq!(entries[0].memory_type, "agent_skill");
 }
 
 fn user_scope() -> Vec<MemorySearchScopeEntry> {

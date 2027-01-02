@@ -67,7 +67,7 @@ import type { AppUpdateChannel, AppUpdateConfig, AppUpdateWebsiteKind } from '..
 import type { ActivePageAutomationContext, BrowserAutomationNetworkEntry, BrowserPageKeyDispatchRequest, BrowserPageKeyDispatchResult, BrowserPageScreenshotRequest, BrowserPageScreenshotResult, PageAutomationResponseEnvelope } from '../../src/shared/page-automation-types.js'
 import type { WorkspaceTabControlResponseEnvelope } from '../../src/shared/workspace-control-types.js'
 import type { ActiveTerminalContext } from '../../src/shared/terminal-types.js'
-import type { ConversationMemoryMode, MemoryPreferencesUpdate } from '../../src/shared/agent-workspace-types.js'
+import type { TraceRequest, ConversationMemoryMode, MemoryPreferencesUpdate } from '../../src/shared/agent-workspace-types.js'
 import type { AgentDefinition, AgentGroupDefinition, AgentMemoryScope, ChannelBinding, ChannelEvent, MemoryCompactionResult, MemoryCompactionSettings, MemoryCompactionStatus, MemoryEmbeddingSettings, MemoryEntry, MemorySearchScope, MemoryType } from '../../src/shared/agent-workspace-types.js'
 import { addLocalAgentToGroup, discoverLocalAgents, discoverLocalAgentSessions, getLocalCliModels, inviteRoomLocalWorker, preserveLocalAgentRuntime, removeRoomLocalWorker, setRoomLocalWorkspace, updateRoomLocalWorker } from '../../src/main/local-agents/service.js'
 import type { RoomLocalWorkerOptions } from '../../src/shared/local-agent-types.js'
@@ -3336,6 +3336,12 @@ export function setupIPC (): void {
       ])
     }
     return library
+  })
+  ipcMain.handle('memory:organizeTraces', async (event: IpcMainInvokeEvent, request: TraceRequest) => {
+    if (!primaryChatSender(event)) throw new Error('Main window required')
+    const client = await selectedRustProjectClient()
+    if (!client) throw new Error('Rust harness is required for memory access.')
+    return client.organizeMemoryTraces(request)
   })
   ipcMain.handle('memory:preferences', async (event: IpcMainInvokeEvent, patch?: MemoryPreferencesUpdate) => {
     if (!primaryChatSender(event)) throw new Error('Main window required')

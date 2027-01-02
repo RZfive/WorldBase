@@ -1124,6 +1124,14 @@ impl Hub {
 /// Hub → HostChannel：把反向请求桥给 tools 层。
 #[async_trait::async_trait]
 impl worldbase_tools::host_bridge::HostChannel for Hub {
+    fn supports_computer_pointer(&self, stream_id: &str) -> bool {
+        self.runs.lock().unwrap().get(stream_id).is_some_and(|run| {
+            run.context.computer_use_enabled
+                && run.capabilities.platform == "electron"
+                && run.capabilities.has("computer_pointer")
+        })
+    }
+
     fn allows_document(&self, stream_id: &str, canonical: &std::path::Path) -> bool {
         self.runs.lock().unwrap().get(stream_id).is_some_and(|run| {
             run.context

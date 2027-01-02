@@ -8,6 +8,22 @@
 python3 -B scripts/memory-eval/check_reports.py
 ```
 
+## 单独验证旧链路整理
+
+从仓库根目录执行。使用独立临时资料目录与合成记录，CLI 按默认目录解析，不传 `--home` 或 `--memory`。小样本实测需要 macOS 和可启动的 Electron。批量测试只使用 CLI。最后一项会调用已登录的 OpenCode Go，其他两项不需要模型。
+
+```sh
+pnpm --dir apps/electron run build:harness
+pnpm --dir apps/electron run build:electron
+pnpm --dir apps/electron run build
+BIN=apps/electron/resources/harness
+python3 -B scripts/memory-eval/trace_clients.py --bin "$BIN" --volume
+python3 -B scripts/memory-eval/trace_clients.py --bin "$BIN"
+WORLDBASE_MEMORY_GO=1 python3 -B scripts/memory-eval/trace_clients.py --bin "$BIN" --go
+```
+
+验证流程复用还可以在 `harness-rs` 下执行 `cargo test -p worldbase-core --test personal_memory verified_project:: -- --ignored --nocapture`。此项需要完整 Git 历史、Node.js 22.18 或更新版本和本机执行权限。工具调用次序固定，源文件、测试和退出码来自真实工程。
+
 ## 先准备本地环境
 
 从仓库根目录执行。使用 uv 建立 Python 3.14 环境，另需 Node.js 22 和仓库 Rust 锁文件。PrecisionMemBench 另需 Node.js 24。真实窗口测试使用 macOS。创建新的输出目录，保留原始题库、生成内容和本地工程审计文件在被忽略的 `.tmp` 下。不要将这些文件加入版本控制。

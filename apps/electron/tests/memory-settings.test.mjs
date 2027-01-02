@@ -339,3 +339,130 @@ test('display labels are searchable and disappear with their catalog, learning-o
   await state.configure({ useMemory: true, updateMemory: false })
   assert.equal(state.summary, '只读')
 })
+
+const Traces = await setup('MemoryTraceOrganizer')
+const traceGroup = {
+  scopeType: 'project', scopeId: 'remote-scope', sequence: ['find', 'edit', 'check'],
+  count: 3, observations: 6, sources: 3, similar: 1, format: 'completed'
+}
+const previousBatch = {
+  batchId: 'batch-from-cli', createdAt: '2026-12-01T00:00:00Z', archived: 5, scopeType: 'agent', scopeId: 'reviewer'
+}
+const traceProps = {
+  visible: true, busy: false, entries: [], scopeLabel: entry => entry.scopeId, dateLabel: date => date
+}
+const traceReport = {
+  action: 'preview', token: 'from-rust', scanned: 5, archived: 3, protected: 2, duplicates: 2,
+  groups: [traceGroup], history: [previousBatch]
+}
+
+test('trace preview scans past the loaded catalog, confirms scope and submits only the current Rust token', async t => {
+  const fixture = rendererFixture(t)
+  const calls = []
+  const prompts = []
+  const busy = []
+  let refreshed = 0
+  fixture.window.confirm = text => prompts.push(text) > 1
+  fixture.window.electronAPI = {
+    organizeMemoryTraces: async request => {
+      calls.push(request)
+      return { ...traceReport, token: 'token-' + calls.length, action: request.action }
+    }
+  }
+  fixture.mount(Traces, { ...traceProps, visible: false })
+  assert.equal(calls.length, 0)
+  const { state } = fixture.mount(Traces, { ...traceProps, onBusy: v => busy.push(v), onRefresh: () => refreshed++ })
+  await flush()
+  assert.deepEqual(calls, [{ action: 'preview' }])
+  state.kind = 'project'
+  await flush()
+  assert.deepEqual(state.targets, ['remote-scope'])
+  state.target = 'remote-scope'
+  await flush()
+  const selected = { scopeType: 'project', scopeId: 'remote-scope' }
+  assert.deepEqual(calls.at(-1), { action: 'preview', ...selected })
+  await state.commit()
+  assert.match(prompts[0], /remote-scope/)
+  assert.equal(calls.length, 3)
+  await Promise.all([state.commit(), state.commit()])
+  assert.deepEqual(calls.slice(3), [{ action: 'apply', token: 'token-3', ...selected }, { action: 'preview', ...selected }])
+  assert.deepEqual(busy, [true, false])
+  assert.equal(refreshed, 1)
+  assert.equal(state.result.action, 'apply')
+  state.kind = 'agent'
+  await flush()
+  assert.deepEqual(calls.at(-1), { action: 'preview', scopeType: 'agent' })
+  assert.equal(state.target, '')
+})
+
+test('an earlier CLI batch can be undone from a fresh view independently of the selected scope', async t => {
+  const fixture = rendererFixture(t)
+  const calls = []
+  let prompt
+  fixture.window.confirm = text => { prompt = text; return true }
+  fixture.window.electronAPI = {
+    organizeMemoryTraces: async request => {
+      calls.push(request)
+      return request.action === 'undo'
+        ? { ...traceReport, action: 'undo', archived: previousBatch.archived, history: [] }
+        : { ...traceReport, archived: 0, groups: [], history: calls.length < 3 ? [previousBatch] : [] }
+    }
+  }
+  const { state } = fixture.mount(Traces, traceProps)
+  await flush()
+  await state.commit()
+  assert.equal(calls.length, 1)
+  await state.commit(state.batches[0])
+  assert.match(prompt, /reviewer/)
+  assert.deepEqual(calls[1], { action: 'undo', batchId: previousBatch.batchId })
+  assert.equal(state.result.count, 5)
+  assert.deepEqual(state.batches, [])
+})
+
+test('archive inspection cannot authorize a write and preserves the separate preview token', async t => {
+  const fixture = rendererFixture(t)
+  const calls = []
+  fixture.window.electronAPI = {
+    organizeMemoryTraces: async request => {
+      calls.push(request)
+      return request.action === 'inspect'
+        ? { ...traceReport, action: 'inspect', token: '', archived: 5 }
+        : traceReport
+    }
+  }
+  const { state } = fixture.mount(Traces, traceProps)
+  await flush()
+  await state.inspect(previousBatch)
+  assert.equal(state.inspection.report.archived, 5)
+  assert.equal(state.preview.token, traceReport.token)
+  assert.equal(state.preview.archived, 3)
+  await state.inspect(previousBatch)
+  assert.equal(state.inspection, undefined)
+  assert.deepEqual(calls, [{ action: 'preview' }, { action: 'inspect', batchId: previousBatch.batchId }])
+})
+
+test('trace conflicts and full undo history invalidate the preview without retrying writes or showing raw RPC text', async t => {
+  const fixture = rendererFixture(t)
+  const calls = []
+  fixture.window.confirm = () => true
+  let code
+  fixture.window.electronAPI = {
+    organizeMemoryTraces: async request => {
+      if (request.action === 'preview') return traceReport
+      calls.push(request)
+      throw Error('rpc: ' + code + ' /local/private/path')
+    }
+  }
+  const { state } = fixture.mount(Traces, traceProps)
+  for (code of ['trace_preview_changed', 'trace_history_full', 'trace_undo_conflict', 'trace_batch_unavailable', 'offline']) {
+    await flush()
+    await state.commit(code.includes('undo') || code.includes('batch') ? state.batches[0] : undefined)
+    assert.equal(state.error, code === 'offline' ? 'failed' : code)
+    assert.equal(state.pending, false)
+    assert.equal(state.preview, undefined)
+    assert.equal(state.result, undefined)
+    await state.commit()
+    await state.refresh()
+  }
+  assert.equal(calls.length, 5)
+})

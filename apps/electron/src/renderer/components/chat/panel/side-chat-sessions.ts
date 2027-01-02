@@ -41,7 +41,6 @@ function createSession (tabId: string) {
     isUploadingFiles: ref(false),
     uploadFeedback: ref(''),
     filePreview: ref(emptyPreview()),
-    computerUseEnabled: ref(false),
     stagedAttachments: new Set<string>()
   }
 }
@@ -153,15 +152,6 @@ export function useSideChat (tabId: string, host: SideChatHost) {
     if (id) void window.electronAPI?.updateChatSessionAuthMode(id, mode).catch(() => {})
   }
 
-  async function toggleComputerUse () {
-    if (state.computerUseEnabled.value) {
-      state.computerUseEnabled.value = false
-      if (shared.activeComputerUseConversationId.value === tabId) await sender.stopCurrentStream()
-    } else if (!shared.activeComputerUseConversationId.value && await verifyComputerUse()) {
-      state.computerUseEnabled.value = true
-    }
-  }
-
   function send () {
     for (const file of state.pendingFiles.value) {
       if (file.temporaryId) state.stagedAttachments.add(file.temporaryId)
@@ -174,6 +164,6 @@ export function useSideChat (tabId: string, host: SideChatHost) {
     editingMessageId, startEditMessage, cancelEditMessage, submitEdit,
     ...createChatAttachmentState({ ...state, t: main.t }),
     activeStreamSessionId, isLoading, send, changeAuthMode,
-    computerPermissionDialogOpen, toggleComputerUse
+    computerPermissionDialogOpen
   }
 }
