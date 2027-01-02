@@ -371,6 +371,7 @@ const summaryTitle = computed(() => [title.value, ...locals.value.map(item => it
   color: var(--ui-accent-ink);
 }
 .subagent-delegation[data-state=failed] .delegation-status { color: var(--app-danger); }
+.subagent-delegation[data-state=handoff] .delegation-status { color: var(--ui-handoff-ink); }
 .delegation-names {
   min-width: 0;
   overflow: hidden;
@@ -450,9 +451,10 @@ const summaryTitle = computed(() => [title.value, ...locals.value.map(item => it
   line-height: 18px;
   color: var(--ui-muted);
 }
-.delegation-task:is([data-status=running], [data-status=reviewing], [data-status=handoff]) .delegation-task-hint {
+.delegation-task:is([data-status=running], [data-status=reviewing]) .delegation-task-hint {
   color: var(--ui-accent-ink);
 }
+.delegation-task[data-status=handoff] .delegation-task-hint { color: var(--ui-handoff-ink); }
 .managed .delegation-task[data-status=running] .delegation-task-hint {
   @apply line-clamp-2;
   white-space: normal;
@@ -485,12 +487,13 @@ const summaryTitle = computed(() => [title.value, ...locals.value.map(item => it
 .group-brief .delegation-status { font-size: 11.5px; color: var(--ui-muted) !important; line-height: 17px; }
 .delegation-executors { grid-column:1/-1; display:flex; gap:5px; flex-wrap:wrap; margin-top:3px; }
 .group-progress { grid-column: 1/-1; display: flex; gap: 3px; height: 4px; margin-top: 6px; }
-.group-progress [data-signal=returning] { background: color-mix(in srgb,var(--ui-online-badge-text) 40%,var(--ui-surface)); }
+.group-progress :is([data-signal=returning],[data-signal=handoff]) { background: var(--ui-handoff-ink); }
 .group-progress i { flex: 1; min-width: 2px; background: var(--ui-field-hover); border-radius: 3px; }
 .group-progress [data-signal=accepted] { background: var(--ui-online-badge-text); }
 .group-progress [data-signal=silent] { background: color-mix(in srgb,var(--ui-accent-ink) 32%,var(--ui-surface)); }
 .group-progress :is([data-signal=working],[data-signal=checking],[data-signal=rework]) { background: color-mix(in srgb,var(--ui-accent-ink) 63%,var(--ui-surface)); }
-.group-progress :is([data-signal=issue],[data-signal=unverified],[data-signal=approval]) { background: var(--app-warning); }
+.group-progress [data-signal=issue] { background: var(--app-danger); }
+.group-progress :is([data-signal=unverified],[data-signal=approval]) { background: var(--app-warning); }
 .managed .delegation-footer { align-items: center; flex-wrap: wrap; justify-content: flex-start; gap: 2px; padding: 1px 6px 5px; }
 .managed .delegation-footer button { font-weight: 500; font-size: 12px; padding-inline: 6px; gap: 5px; color: var(--ui-accent-ink); }
 .contact-count { font-size: 11px; margin-left: auto; padding-inline: 5px; color: var(--ui-muted); }

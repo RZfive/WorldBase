@@ -5,7 +5,7 @@ import { ChevronRight } from '@lucide/vue'
 import type { SubagentTask } from '../../../../shared/subagents.js'
 import { assignmentKey, executorName, type TeamRecord } from '../../../../shared/team.js'
 import TeamExecutorTag from './TeamExecutorTag.vue'
-import { isDecision, isIssue, operatorOf, publicEvents, timelineLanes } from '../team-timeline'
+import { eventSignal, isDecision, isIssue, operatorOf, publicEvents, timelineLanes } from '../team-timeline'
 import Button from '../../ui/button/Button.vue'
 import TeamChoice from './TeamChoice.vue'
 import TeamPager from './TeamPager.vue'
@@ -129,6 +129,7 @@ function mark (order: number) { player.value?.pause(); emit('seek', order) }
       <span class="active-bar">{{ t('team.working') }}</span>
       <span class="waiting-bar">{{ t('team.waitingChildren') }}</span>
       <span class="approval-bar">{{ t('team.awaitingApproval') }}</span>
+      <span class="handoff-bar">{{ t('team.delivered') }}</span>
       <span class="accepted-bar">{{ t('team.accept') }}</span>
       <span class="failure-bar">{{ t('team.errors') }}</span>
     </div>
@@ -136,7 +137,7 @@ function mark (order: number) { player.value?.pause(); emit('seek', order) }
     <div class="min-w-0">
       <div v-for="record in matched.slice(0, limit)" :key="record.order" class="flex min-w-0 items-center gap-1">
         <Button variant="ghost" size="row" type="button" class="event" :aria-pressed="through === record.order"
-          :data-issue="isIssue(record)" @click="mark(record.order)">
+          :data-signal="eventSignal(record)" @click="mark(record.order)">
           <time>{{ clock(record.at) }}</time>
           <span class="min-w-0 flex-1"><b>{{ name(operatorOf(record)) }} · {{ label(record) }}</b>
             <span v-if="detail(record)" :class="through === record.order ? 'whitespace-pre-wrap break-words' : 'truncate'" class="block text-xs text-ui-muted">{{ detail(record) }}</span>
@@ -166,12 +167,13 @@ function mark (order: number) { player.value?.pause(); emit('seek', order) }
 .lane button.waitingChildren { background: repeating-linear-gradient(-45deg, var(--ui-muted) 0 1px, transparent 1px 4px); }
 .lane button.accept, .lane-legend .accepted-bar::before { background: var(--app-success); }
 .lane button.completed { background: var(--ui-muted); }
-.lane button.failed, .lane button.retry, .lane button.unverified, .lane button.handoff { background: var(--app-danger); }
+.lane button.handoff, .lane-legend .handoff-bar::before { background: var(--ui-handoff-ink); }
+.lane button.failed, .lane button.retry, .lane button.unverified { background: var(--app-danger); }
 .lane button.awaitingApproval, .lane button.reviewing { background: #ce913c; }
 .lane button:hover, .lane button:focus-visible { outline: 2px solid var(--ui-ink); z-index: 1; }
 .event { padding: 8px 4px; align-items: flex-start; flex: 1; min-width: 0; white-space: normal; text-align: left; }
 .event[aria-pressed=true] { background: var(--ui-field); }
-.event[data-issue=true] b { color: var(--app-danger); }
+.event[data-signal] b { color: var(--signal); }
 .event time { color: var(--ui-muted); font-size: 12px; }
 .event b { font-weight: 550; overflow-wrap: anywhere; }
 </style>

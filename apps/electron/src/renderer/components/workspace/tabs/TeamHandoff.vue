@@ -5,7 +5,7 @@ import { ChevronRight, History, X } from '@lucide/vue'
 import type { TeamRecord } from '../../../../shared/team.js'
 import { connectionHistory, type TeamMember } from '../team-connections'
 import { useTeamEventCopy } from '../team-event-copy'
-import { isIssue } from '../team-timeline'
+import { eventSignal } from '../team-timeline'
 import UiButton from '../../ui/button/Button.vue'
 
 const props = defineProps<{ member: TeamMember; records: TeamRecord[]; clock: (n: number) => string }>()
@@ -26,7 +26,7 @@ const items = computed(() => connectionHistory(props.records, props.member.task)
     </header>
     <div class="receipts">
       <UiButton v-for="{record, attempt} in items.slice(0, limit)" :key="record.order" variant="ghost" type="button" size="row"
-        class="receipt" :data-issue="isIssue(record)" :title="t('team.goToEvent') + ' · ' + (detail(record) || label(record))"
+        class="receipt" :data-signal="eventSignal(record)" :title="t('team.goToEvent') + ' · ' + (detail(record) || label(record))"
         @click="$emit('seek', record.order)">
         <time>{{ clock(record.at) }}</time><b>v{{ attempt }}</b>
         <span class="truncate">{{ label(record) }}<span v-if="detail(record)"> · {{ detail(record) }}</span></span>
@@ -45,7 +45,7 @@ header { display: flex; min-width: 0; align-items: center; justify-content: spac
 .receipts { overflow-y: auto; min-height: 0; overscroll-behavior: contain; }
 .receipt { display: grid; width: 100%; grid-template-columns: auto auto minmax(0,1fr) auto; gap: 9px; padding: 5px 10px; font-size: 12px; }
 .receipt span { color: var(--ui-ink); }
-.receipt[data-issue=true] span { color: var(--app-danger); }
+.receipt[data-signal] span { color: var(--signal); }
 .receipt time, .receipt b { font-size: 11px; font-weight: 500; }
 .receipt svg { width: 13px; height: 13px; }
 </style>

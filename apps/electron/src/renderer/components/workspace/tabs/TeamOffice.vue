@@ -27,6 +27,7 @@ const recent = computed(() => [...members.value].sort((a,b) =>
 const active = computed(() => members.value.find(m => m.id === hover.value) ?? members.value.find(m => m.id === props.trace)
   ?? members.value.find(m => m.state.kind === 'approval')
   ?? members.value.find(m => m.state.kind === 'issue' || m.state.kind === 'unverified')
+  ?? members.value.find(m => m.state.kind === 'handoff')
   ?? recent.value[0])
 </script>
 

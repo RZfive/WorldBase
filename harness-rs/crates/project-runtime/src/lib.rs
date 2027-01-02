@@ -101,7 +101,7 @@ struct DevServerHandle {
     info: DevServerInfo,
     child: tokio::process::Child,
     bridge: Option<preview_bridge::Bridge>,
-    sandbox: Option<(sandbox::ProcessTree, sandbox::Guard)>,
+    sandbox: Option<(sandbox::ProcessTree, Option<sandbox::Guard>)>,
     logs: SharedLogBuffer,
     started_at: String,
     exit_code: Option<i32>,
@@ -1859,7 +1859,8 @@ impl ProjectRuntime {
                 command_process
             }
         };
-        let listener = if cfg!(any(target_os = "linux", windows)) {
+        let full_access = has_full_access(&project_path);
+        let listener = if !full_access && cfg!(any(target_os = "linux", windows)) {
             Some(preview_bridge::prepare(&node, &mut command, launch.port).await?)
         } else {
             None
@@ -1890,7 +1891,11 @@ impl ProjectRuntime {
                 .env("WORLDBASE_APP_TOKEN", token)
                 .env("WORLDBASE_APP_ID", app_id);
         }
-        let sandbox = preview_data::confine(&mut command, &project_path, launch.port)?;
+        let sandbox = if full_access {
+            None
+        } else {
+            Some(preview_data::confine(&mut command, &project_path, launch.port)?)
+        };
         #[cfg(unix)]
         command.process_group(0);
         let mut child = command
@@ -2219,6 +2224,20 @@ impl RuntimeStatusSnapshot {
     }
 }
 
+// Only the host can grant access. Never trust a manifest inside the app.
+fn has_full_access(project: &Path) -> bool {
+    let Some(host) = project.parent().and_then(Path::parent) else {
+        return false;
+    };
+    let Ok(bytes) = std::fs::read(host.join("full-access-projects.json")) else {
+        return false;
+    };
+    let Ok(ids) = serde_json::from_slice::<Vec<String>>(&bytes) else {
+        return false;
+    };
+    ids.iter().any(|id| project.file_name() == Some(id.as_ref()))
+}
+
 fn normalize_project_id(project_id: &str) -> Result<&str> {
     let project_id = project_id.trim();
     anyhow::ensure!(
@@ -2264,6 +2283,19 @@ fn pick_free_port(preferred: Option<u16>) -> Result<u16> {
 mod tests {
     use super::*;
     use tokio::io::AsyncWriteExt;
+
+    #[test]
+    fn full_access_requires_exact_host_grant() {
+        let host = tempfile::tempdir().unwrap();
+        let project = host.path().join("projects/disk");
+        assert!(!has_full_access(&project));
+        let policy = host.path().join("full-access-projects.json");
+        std::fs::write(&policy, r#"["disk"]"#).unwrap();
+        assert!(has_full_access(&project));
+        assert!(!has_full_access(&project.with_file_name("disk2")));
+        std::fs::write(policy, "invalid").unwrap();
+        assert!(!has_full_access(&project));
+    }
 
     #[tokio::test]
     async fn buffered_logs_keep_stream_type_order_and_bounds() {

@@ -39,6 +39,7 @@ export function teamPreview (state: string, fleet?: ReturnType<typeof fleetPrevi
   const large = state === 'large' || state === 'bot-qa' || !!fleet && !queued && fleet.current.members === 42
   const stress = state === 'stress'
   const flat = state === 'flat'
+  const signals = state === 'signals' || state === 'handoffs'
   const claude = state === 'claude'
   let quiet = claude && new URLSearchParams(window.location.search).has('quiet') ? 2 : 0
   const unresolved = state === 'unverified-batches'
@@ -46,7 +47,7 @@ export function teamPreview (state: string, fleet?: ReturnType<typeof fleetPrevi
   const invite = state === 'invite'
   const sizes: number[] = queued ? Array(fleet.current.members).fill(0) : flat ? Array(512).fill(0) : large ? [6,6,6,6,6,6] : stress ? [0,2,71,1,0,14,4,0,7,18,0,1] : []
   const scale = sizes.length > 0
-  const parallel = state === 'parallel' || scale || bot || claude || batches
+  const parallel = state === 'parallel' || scale || bot || claude || batches || signals
   const approved = state === 'approved'
   const lost = state === 'interrupted'
   const recovered = state === 'reconnected'
@@ -113,7 +114,18 @@ export function teamPreview (state: string, fleet?: ReturnType<typeof fleetPrevi
   }
   let files: SubagentProgress | undefined
   let second: SubagentProgress | undefined
-  if (batches) {
+  if (signals) {
+    run.label = '分三组检查充值记录、总览和页面交互。'
+    const tasks = ['后端 · 充值记录', '前端 · 总览页', 'UI 测试 · 页面交互'].map(name => assign(name, '核对充值金额和余额'))
+    for (const task of tasks) update(task, { status: 'running' })
+    update(tasks[1], { status: 'handoff', result: '已交回总览页的检查记录。' })
+    if (state === 'signals') {
+      update(tasks[2], { status: 'failed', error: '页面加载超时。' })
+    } else {
+      for (const task of [tasks[0], tasks[2]]) update(task, { status: 'handoff', result: '已交回检查记录。' })
+      tool.status = 'completed'
+    }
+  } else if (batches) {
     run.label = '分批审查本次改动，按风险和修复情况分别验收。'
     const rounds = state === 'many-batches' ? [8, 8, 5, 2] : [8, 8, 2]
     const scopes = ['接口兼容', '权限校验', '异常处理', '缓存一致性', '数据库迁移', '并发更新', '测试覆盖', '回滚方案']
@@ -354,6 +366,7 @@ export function teamPreview (state: string, fleet?: ReturnType<typeof fleetPrevi
       ...recovered || !run.report ? [] : [{ id: 'r', kind: 'content' as const, content: run.report }]
     ] }
   )
+  if (signals) messages[1].blocks![0] = { id: 'p', kind: 'content', content: '三项检查已分别派发。' }
   if (batches) messages[1].blocks![0] = { id: 'p', kind: 'content', content: unresolved
     ? '三批审查均缺少复测依据。可以按批次继续核对。' : '前几批已通过验收。最新一批正在复核接口兼容和权限校验。' }
   if (trial) {

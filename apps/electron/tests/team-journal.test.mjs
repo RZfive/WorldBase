@@ -13,7 +13,7 @@ import { subagentIdentities } from '../src/renderer/components/subagents/identit
 import { matchingGroups, matrixRows, teamPages } from '../src/renderer/components/workspace/team-window.ts'
 import { teamLink, connectionHistory, groupMembers, progressStripes } from '../src/renderer/components/workspace/team-connections.ts'
 import { botBlueprint, comparisonPair, delivered } from '../src/renderer/components/workspace/team-deliveries.ts'
-import { publicEvents, timelineLanes, isIssue, isDecision } from '../src/renderer/components/workspace/team-timeline.ts'
+import { publicEvents, timelineLanes, isIssue, isDecision, eventSignal } from '../src/renderer/components/workspace/team-timeline.ts'
 import { materialIssue, workerActivity } from '../src/renderer/components/subagents/activity.ts'
 import { useTeamView } from '../src/renderer/components/workspace/team-view.ts'
 
@@ -98,6 +98,23 @@ test('link directions distinguish return, review, permission, rework, and silenc
   assert.deepEqual(groupMembers([...workers, lead, other, missing]), [
     { lead, workers }, { lead: other, workers: [] }, { lead: missing, workers: [] }
   ])
+})
+
+test('handoffs stay visible for follow-up without using the failure signal', () => {
+  const running = { ...makeTask(1), status: 'running', updatedAt: 0 }
+  const handoff = { ...makeTask(2), status: 'handoff' }
+  const failed = { ...makeTask(3), status: 'failed' }
+  assert.deepEqual(teamLink(handoff, 10, true), { kind: 'handoff', direction: 'in', moving: false })
+  assert.equal(teamLink(failed, 10, false).kind, 'issue')
+  assert.equal(teamCounts([handoff]).attention, 1)
+  assert.equal(isIssue({ task: handoff }), true)
+  assert.equal(eventSignal({ task: handoff }), 'handoff')
+  assert.equal(eventSignal({ task: failed }), 'issue')
+  assert.equal(eventSignal({ task: { ...handoff, step: { state: 'failed' } } }), 'issue')
+  assert.deepEqual(progressStripes([running, handoff, failed], 10, true).map(s => s.tone), ['working', 'handoff', 'issue'])
+  const child = { ...handoff, parentTaskId: running.taskId }
+  assert.equal(progressStripes([running, child], 10, true)[0].tone, 'handoff')
+  assert.equal(progressStripes([running, child, { ...failed, parentTaskId: running.taskId }], 10, true)[0].tone, 'issue')
 })
 
 test('team mode is per turn, bounded, never derived from untrusted surfaces or an executor mentioned in text', () => {
@@ -651,7 +668,7 @@ test('512 direct reports retain unique identities, totals, order and task links 
     const issue = matchingGroups(groups, '512', 'attention', m => m.task.status === 'failed')
     assert.deepEqual(issue.map(group => group.lead.id), [ids.at(-1)])
   }
-  assert.deepEqual(progressStripes(tasks, 0, true).map(({ tone, weight }) => [tone, weight]), [['dispatch', 511], ['approval', 1]])
+  assert.deepEqual(progressStripes(tasks, 0, true).map(({ tone, weight }) => [tone, weight]), [['dispatch', 511], ['issue', 1]])
 })
 
 test('highly uneven pages preserve supervisor context without duplicating workers', () => {

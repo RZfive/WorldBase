@@ -32,7 +32,8 @@ const label = computed(() => {
 .inline-wire::before { content:''; width: 11px; align-self: stretch; margin-top: -15px; height: 22px; border: 1px solid var(--ui-check-border); border-right: none; border-top: none; border-bottom-left-radius: 5px; }
 .inline-wire svg { width: 16px; height: 16px; margin-left: -2px; }
 .inline-wire:is([data-signal=working],[data-signal=checking],[data-signal=rework]) { color: var(--ui-accent-ink); }
-.inline-wire:is([data-signal=accepted],[data-signal=returning]) { color: var(--ui-online-badge-text); }
+.inline-wire:is([data-signal=handoff],[data-signal=returning]) { color: var(--ui-handoff-ink); }
+.inline-wire[data-signal=accepted] { color: var(--ui-online-badge-text); }
 .inline-wire:is([data-signal=approval],[data-signal=unverified]) { color: var(--app-warning); }
 .inline-wire[data-signal=issue] { color: var(--app-danger); }
 .inline-wire i { position: absolute; top: 7px; left: 0; width: 4px; height: 4px; border-radius: 50%; background: currentColor; animation: deliver 1.8s ease-in-out infinite; }

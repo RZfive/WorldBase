@@ -9,7 +9,7 @@ defineProps<{ member: TeamMember; label?: string }>()
   <span class="signal" :data-signal="member.state.kind" :title="label || member.state.kind === 'silent' ? member.title : member.path">
     <span v-if="member.state.moving" class="wave" aria-hidden="true"><i /><i /><i /></span>
     <Check v-else-if="member.state.kind === 'accepted'" />
-    <ArrowUpLeft v-else-if="member.state.kind === 'returning'" />
+    <ArrowUpLeft v-else-if="member.state.kind === 'returning' || member.state.kind === 'handoff'" />
     <ShieldQuestionMark v-else-if="member.state.kind === 'approval'" />
     <CircleAlert v-else-if="member.state.kind === 'issue' || member.state.kind === 'unverified'" />
     <RotateCcw v-else-if="member.state.kind === 'rework'" />

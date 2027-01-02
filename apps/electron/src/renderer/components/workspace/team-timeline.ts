@@ -10,6 +10,13 @@ export function isIssue (record: TeamRecord) {
     record.action === 'denied' || record.action === 'followupFailed' || record.action === 'unavailable' || record.action === 'interrupted'
 }
 
+// A handoff remains a replay stop even when it has no failure to report.
+export function eventSignal (record: TeamRecord) {
+  if (!isIssue(record)) return undefined
+  const task = record.task
+  return task?.status === 'handoff' && !task.assignment?.review && task.step?.state !== 'failed' ? 'handoff' : 'issue'
+}
+
 export function isDecision (record: TeamRecord) {
   return !!record.task?.assignment?.review || !!record.task?.instruction ||
     !!record.action && !['finished', 'interrupted', 'workerProgress', 'reviewPart'].includes(record.action)

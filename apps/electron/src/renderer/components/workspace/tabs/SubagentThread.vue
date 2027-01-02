@@ -321,7 +321,8 @@ function retry () {
 .thread-agent-desc { color: var(--ui-muted); font-size: 13px; font-weight: 400; line-height: 1.5; }
 .thread-status { @apply mt-3 flex items-center gap-2 text-ui-caption; color: var(--ui-muted); }
 .task-duration { @apply ml-auto shrink-0; font-variant-numeric: tabular-nums; }
-:is([data-status=running], [data-status=reviewing], [data-status=handoff]) .task-status { color: var(--ui-accent-ink); }
+:is([data-status=running], [data-status=reviewing]) .task-status { color: var(--ui-accent-ink); }
+[data-status=handoff] .task-status { color: var(--ui-handoff-ink); }
 [data-status=failed] .task-status { color: var(--app-danger); }
 .task-meta { @apply pt-3 mt-4 text-ui-caption; border-top: 1px solid var(--ui-stroke); }
 .task-actions, .task-buttons, .task-result-actions { @apply flex items-center; }

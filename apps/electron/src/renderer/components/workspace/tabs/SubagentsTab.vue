@@ -338,7 +338,8 @@ function handleEscape (event: KeyboardEvent) {
 .agent-name { @apply shrink-0 font-semibold; color: var(--ui-ink); font-size: 13px; line-height: 20px; }
 .agent-task { @apply min-w-0 truncate; color: var(--ui-muted); font-size: 12px; line-height: 20px; }
 .agent-hint { @apply truncate text-ui-caption; line-height: 18px; }
-.subagent-item:is([data-status=running],[data-status=reviewing],[data-status=handoff]) .agent-hint { color: var(--ui-accent-ink); }
+.subagent-item:is([data-status=running],[data-status=reviewing]) .agent-hint { color: var(--ui-accent-ink); }
+.subagent-item[data-status=handoff] .agent-hint { color: var(--ui-handoff-ink); }
 .subagent-item[data-status=failed] .agent-hint { color: var(--app-danger); }
 .agent-time { @apply shrink-0 text-ui-caption; }
 .agent-chevron { opacity: .55; margin-left: -5px; }

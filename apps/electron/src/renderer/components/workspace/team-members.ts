@@ -10,7 +10,7 @@ import { operatorOf } from './team-timeline'
 const actionKeys: Record<TeamLink['kind'], string> = {
   dispatch: 'linkDispatch', working: 'linkWorking', checking: 'linkChecking', waiting: 'linkWaiting',
   returning: 'linkReturning', approval: 'linkApproval', accepted: 'linkAccepted', rework: 'linkRework',
-  issue: 'linkIssue', unverified: 'linkUnverified', stopped: 'linkStopped', silent: 'linkSilent'
+  handoff: 'linkHandoff', issue: 'linkIssue', unverified: 'linkUnverified', stopped: 'linkStopped', silent: 'linkSilent'
 }
 
 /** All surfaces derive from the exact same version and cursor. The display

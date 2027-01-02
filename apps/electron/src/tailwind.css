@@ -92,6 +92,7 @@ label[for], label:has(input), [contenteditable='true'] {
   --ui-primary-hover: #3063c2;
   --ui-primary-pressed: color-mix(in srgb, var(--ui-primary-hover) 90%, black);
   --ui-accent-ink: #88b7ff;
+  --ui-handoff-ink: color-mix(in srgb, #0094ac 68%, var(--ui-ink));
   --ui-online-badge-text: #80dfab;
   --ui-focus: var(--ui-accent-ink);
   --ui-shadow-floating: 0 8px 28px rgb(0 0 0 / 0.18);

@@ -36,9 +36,10 @@ withDefaults(defineProps<{
 }
 .subagent-avatar[data-size=sm] .subagent-avatar-status { @apply size-[8px]; }
 .subagent-avatar[data-size=lg] .subagent-avatar-status { @apply size-[11px]; }
-.subagent-avatar:is([data-state=running], [data-state=reviewing], [data-state=handoff]) .subagent-avatar-status {
+.subagent-avatar:is([data-state=running], [data-state=reviewing]) .subagent-avatar-status {
   @apply bg-ui-accent;
 }
+.subagent-avatar[data-state=handoff] .subagent-avatar-status { background: var(--ui-handoff-ink); }
 .subagent-avatar[data-state=completed] .subagent-avatar-status { background: var(--app-success); }
 .subagent-avatar[data-state=failed] .subagent-avatar-status { background: var(--app-danger); }
 .subagent-avatar[data-state=running] .subagent-avatar-status { animation: subagent-pulse 1.6s ease-in-out infinite; }

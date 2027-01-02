@@ -2,7 +2,7 @@
 import { computed, inject, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useElementSize } from '@vueuse/core'
-import { ArrowLeft, Bot, Building2, ChartGantt, Check, ChevronRight, Clock3, CornerDownRight, Files, Info, ListChecks, ListTree, Maximize, Minimize, Network, Rows2, Rows3, Search, Settings2, TriangleAlert, X } from '@lucide/vue'
+import { ArrowLeft, ArrowUpLeft, Bot, Building2, ChartGantt, Check, ChevronRight, Clock3, CornerDownRight, Files, Info, ListChecks, ListTree, Maximize, Minimize, Network, Rows2, Rows3, Search, Settings2, TriangleAlert, X } from '@lucide/vue'
 import { subagentActive, type SubagentTask } from '../../../../shared/subagents.js'
 import { isBotWorkspaceId } from '../../../../shared/bot-workspace.js'
 import { executorName, localTeamCounts, teamStatus, teamStatusLabel } from '../../../../shared/team.js'
@@ -90,6 +90,7 @@ const {
   members, issues, query, executor, target: targeted, filter, entries, totals, leads, focused, focusGroup,
   filtering, filtered, large, overview, current, pageCount, locate, dispatch
 } = useTeamBoard(team)
+const handoffsOnly = computed(() => issues.value.every(member => member.state.kind === 'handoff'))
 function changeBatch (anchor: string) {
   player.value?.pause()
   pickBatch(anchor)
@@ -418,10 +419,10 @@ function navigate (event: KeyboardEvent) {
           </div>
           <div class="board-actions">
             <Button v-if="board && issues.length && (!canResume || targeted || issues.length < roster.length)"
-              size="xs" type="button" variant="ghost" class="issues"
+              size="xs" type="button" variant="ghost" class="issues" :class="{ handoffs: handoffsOnly }"
               :title="t('team.attention', { n: issues.length })" :aria-label="t('team.attention', { n: issues.length })"
               :aria-pressed="targeted" @click="targeted = !targeted">
-              <TriangleAlert /><span>{{ issues.length }}</span>
+              <ArrowUpLeft v-if="handoffsOnly" /><TriangleAlert v-else /><span>{{ issues.length }}</span>
             </Button>
             <Button v-if="canResume" type="button" variant="ghost" size="xs" class="resume-checks"
               :title="gapHint + ' ' + t('team.resume')" :aria-label="t('team.resumeCount', { n: gaps.length })" @click="resume()">
@@ -532,7 +533,7 @@ function navigate (event: KeyboardEvent) {
           <p v-if="run.sharedMaxParallel">{{ t('team.sharedStart', { n: run.sharedMaxParallel }) }}</p>
           <div class="map-key">
             <strong>{{ t('team.linkLegend') }}</strong>
-            <span v-for="kind in ['working', 'returning', 'accepted', 'approval', 'rework']" :key="kind" :data-signal="kind">
+            <span v-for="kind in ['working', 'returning', 'accepted', 'approval', 'rework', 'issue']" :key="kind" :data-signal="kind">
               {{ t('team.link' + kind.charAt(0).toUpperCase() + kind.slice(1)) }}
             </span>
           </div>
@@ -635,7 +636,7 @@ function navigate (event: KeyboardEvent) {
 .team-panel:where(:root[data-theme=light] *) { --team-ok: #147259; --team-amber: #995704; }
 .team-panel :deep([data-signal]) { --signal: var(--ui-muted); }
 .team-panel :deep(:is([data-signal=working],[data-signal=checking])) { --signal: var(--ui-accent-ink); }
-.team-panel :deep([data-signal=returning]) { --signal: color-mix(in srgb,#0094ac 68%,var(--ui-ink)); }
+.team-panel :deep(:is([data-signal=returning],[data-signal=handoff])) { --signal: var(--ui-handoff-ink); }
 .team-panel :deep([data-signal=accepted]) { --signal: var(--team-ok); }
 .team-panel :deep(:is([data-signal=approval],[data-signal=unverified])) { --signal: var(--team-amber); }
 .team-panel :deep([data-signal=rework]) { --signal: color-mix(in srgb,#9365ec 70%,var(--ui-ink)); }
@@ -671,7 +672,8 @@ function navigate (event: KeyboardEvent) {
 .board-actions { display:flex; align-items:center; flex:none; margin-left:auto; gap:2px; }
 .board-actions button { font-size:12px; }
 .board-actions .issues, .board-actions .resume-checks { color:var(--team-amber); padding-inline:7px; gap:4px; }
-.board-actions .issues[aria-pressed=true], .board-actions .resume-checks { color:var(--team-amber); background:color-mix(in srgb,var(--team-amber) 10%,var(--ui-surface)); }
+.board-actions .issues.handoffs { color: var(--ui-handoff-ink); }
+.board-actions .issues[aria-pressed=true], .board-actions .resume-checks { background:color-mix(in srgb,currentColor 10%,var(--ui-surface)); }
 .board-actions .resume-checks { margin-inline:2px 6px; }
 .board-actions .resume-checks:hover { background:color-mix(in srgb,var(--team-amber) 18%,var(--ui-surface)); }
 .board-actions .brief[aria-expanded=true] { color:var(--ui-accent-ink); background:var(--team-tint); }

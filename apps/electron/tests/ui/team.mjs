@@ -254,7 +254,7 @@ export async function verifyTeam ({ port, call, evaluate, waitFor, clickElement,
   await call('Input.dispatchKeyEvent', { type:'keyDown', key:'Escape', code:'Escape', windowsVirtualKeyCode:27 })
   await waitFor("!document.querySelector('[data-slot=popover-content]')")
   await waitFor("document.querySelector('.team-launcher')?.title.includes('Claude Code') && document.querySelector('.team-launcher')?.title.includes('帮我授权')")
-  await waitFor(contains('.composer-invites', 'Claude Code') + ' && ' + contains('.composer-invites', '帮我审批'))
+  await waitFor(contains('.composer-invites', 'Claude Code') + ' && ' + contains('.composer-invites', '自动审批'))
   await waitFor("!document.querySelector('.preview-chat .chat-input').getAnimations({subtree:true}).some(a => a instanceof CSSTransition && a.playState === 'running')")
   await capturePolish('team-claude-review')
   await click('.composer-invites .invite-mode')
@@ -278,6 +278,24 @@ export async function verifyTeam ({ port, call, evaluate, waitFor, clickElement,
     await fits()
   }
   const memberIds = () => evaluate("[...document.querySelectorAll('.team-panel .person')].map(el=>el.dataset.attempt)")
+  for (const theme of ['light', 'dark']) {
+    await open('signals&standard&' + theme, 3)
+    await waitFor(contains('.person[data-signal=handoff]', '已交回主智能体'))
+    const colors = await evaluate(`['working', 'handoff', 'issue'].map(kind => {
+      const color = selector => getComputedStyle(document.querySelector(selector + '[data-signal=' + kind + ']')).color
+      return [color('.person .signal'), color('.team-wire')]
+    })`)
+    assert.equal(new Set(colors.map(([ink]) => ink)).size, 3, theme + ': working, handed back and failed are distinct')
+    assert.ok(colors.every(([ink, wire]) => ink === wire))
+    assert.equal(await evaluate(count('.person[data-signal=handoff] .lucide-arrow-up-left')), 1)
+    assert.equal(await evaluate(count('.person[data-signal=issue] .lucide-circle-alert')), 1)
+    await capturePolish('team-signals-' + theme)
+  }
+  await open('handoffs&standard&dark', 3)
+  assert.equal(await evaluate(count('.team-wire[data-signal=handoff][data-flow=in]')), 3)
+  assert.equal(await evaluate(count('.team-main .issues .lucide-arrow-up-left')), 1)
+  assert.equal(await evaluate(count('.team-map [data-signal=issue]')), 0)
+  await capturePolish('team-handoffs')
   await open('batches&view=office', 2)
   const latest = await memberIds()
   assert.ok(await evaluate(contains('.team-batches [aria-pressed=true]', '第 3 批')))
